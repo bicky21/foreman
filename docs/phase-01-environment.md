@@ -36,3 +36,22 @@ Inspected: 2026-11-27 on the CDAC Windows 11 machine.
 
 - Only 1.9 GB of free RAM at inspection; a 3B model needs ~2–3 GB.
 - CPU-only inference: expect a few tokens per second.
+
+## Ubuntu laptop report (2026-11-28)
+
+Output of `bash scripts/diagnose.sh` on the development laptop (HP Victus 15):
+
+| Item | Result | Decision |
+|---|---|---|
+| OS | Ubuntu 26.04.1 LTS, kernel 7.0, GNOME on Wayland | Primary dev OS from now on |
+| CPU / RAM | Ryzen 5 5600H (12 threads), 14 GiB RAM (7.3 GiB free) | 4B models fit comfortably |
+| GPU | Radeon RX 6500M (4 GB) + Vega iGPU | Treat inference as CPU-first |
+| Disk | 708 GB free | No constraint |
+| Python | 3.12.14 with venv; system python3 is 3.14 | Project uses `.venv` on 3.12 only |
+| git / VS Code | 2.53.0 / 1.138.0 | Ready |
+| Docker | 29.8.1, daemon reachable | Ready for Phase 11 |
+| PostgreSQL | 18.6 | Ready for Phase 9 |
+| Ollama | 0.35.1 running, model `qwen3.5:4b` | Default model: `qwen3.5:4b` (better tool calling than 1.7B) |
+| API keys | none | Ollama is the default provider |
+
+`bash scripts/setup.sh` on this laptop: 32 passed, 4 skipped (live tests).
