@@ -36,6 +36,8 @@ class Settings:
     log_level: str = "INFO"
     data_dir: Path = PROJECT_ROOT / "data"
     workspace_dir: Path = PROJECT_ROOT / "workspace"  # the only folder tools may read
+    sandbox_image: str = "python:3.12-slim"
+    sandbox_memory_mb: int = 256
 
     # LLM
     llm_provider: str = "ollama"
@@ -79,6 +81,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         log_level=_env("FOREMAN_LOG_LEVEL", "INFO").upper(),
         data_dir=data_dir,
         workspace_dir=workspace_dir,
+        sandbox_image=_env("FOREMAN_SANDBOX_IMAGE", "python:3.12-slim"),
+        sandbox_memory_mb=int(_env("FOREMAN_SANDBOX_MEMORY_MB", "256") or 256),
         llm_provider=_env("FOREMAN_LLM_PROVIDER", "ollama").lower(),
         llm_model=_env("FOREMAN_LLM_MODEL", "lfm3:1.7b"),
         llm_temperature=float(_env("FOREMAN_LLM_TEMPERATURE", "0") or 0),

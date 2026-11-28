@@ -5,7 +5,7 @@ Phase 4 ships in three pushes:
 | Push | Contents | Status |
 |---|---|---|
 | 4.1 | Tool runtime (gateway), workspace jail, `list_files`, `read_file`, `scan_secrets` | ✅ |
-| 4.2 | Docker code sandbox `run_python`, `lint_python` (ruff + bandit), `scan_dependencies` (OSV.dev) | ⏳ |
+| 4.2 | Docker code sandbox `run_python`, `lint_python` (ruff + bandit), `scan_dependencies` (OSV.dev) | ✅ |
 | 4.3 | `system_diagnostics`, `search_docs`, Groq provider with Ollama fallback, ReAct agent loop | ⏳ |
 
 ## 4.1 — The tool runtime
@@ -96,3 +96,62 @@ Only 1 and 2 are guarantees. 3 and 4 lower the odds.
 - Approval is a synchronous callback; durable, resumable approval arrives in Phase 7.
 - Regex/entropy secret detection has false negatives for unusual formats. It is the same trade-off gitleaks makes.
 - No idempotency keys yet. Every read-only tool is safe to retry; write tools (later) will need them.
+
+## 4.2 — Code execution, static analysis, dependency CVEs
+
+| File | Tool | Risk |
+|---|---|---|
+| `app/tools/sandbox.py` | `run_python`: Python in a hardened, killable Docker container | SENSITIVE (needs approval) |
+| `app/tools/lint.py` | `lint_python`: ruff + bandit, never executes code | READ_ONLY |
+| `app/tools/deps_scan.py` | `scan_dependencies`: pinned requirements vs OSV.dev | READ_ONLY, tag `network` |
+| `scripts/exec_tools_demo.py` | Demo with a real y/N approval prompt | |
+| `scripts/check.sh` | Quality gate: ruff + bandit + pytest (`--live` for everything) | |
+| `tests/test_tools_exec.py` | 17 unit tests (fakes) + 4 opt-in live tests | |
+
+### run_python: why each Docker flag is there
+
+```mermaid
+flowchart LR
+    A[approved code] -->|stdin| C["docker run --rm -i<br/>python:3.12-slim python -I -"]
+    C --- N[--network none]
+    C --- R[--read-only + tmpfs /tmp 64 MB]
+    C --- M[--memory 256m = --memory-swap]
+    C --- P[--pids-limit 64, --cpus 1]
+    C --- U[--user 65534 nobody, --cap-drop ALL,<br/>no-new-privileges]
+    C --- W[workspace mounted :ro]
+    C -->|timeout| K[docker kill name]
+```
+
+| Flag | Attack it stops |
+|---|---|
+| `--network none` | Exfiltrating files or secrets, downloading malware, attacking your LAN |
+| `--read-only` + size-capped tmpfs | Persisting anything; filling your disk |
+| `--memory` = `--memory-swap` | `bytearray(10**10)` taking down your laptop (exit 137 = OOM-killed) |
+| `--pids-limit` | Fork bombs |
+| `--cap-drop ALL`, `no-new-privileges`, `--user nobody` | Privilege escalation inside the container |
+| workspace `:ro` | Code can analyse your files but never change or delete them |
+| code via **stdin**, fixed argv, no shell | Shell injection through the code string |
+| named container + `docker kill` | Infinite loops. Unlike a thread, a container really stops |
+| `python -I` | `PYTHONPATH`/user site-packages tricks |
+
+**Common mistakes:** `exec()`/`eval()` in-process (the code gets your memory, files and keys); `subprocess` with `shell=True`; containers with default networking; forgetting `--memory-swap` (the cap is then bypassed through swap); mounting the workspace read-write; letting `docker run` pull images during a timed call (slow first run reads as a timeout, so we check for the image first and tell you to pull it).
+
+**Container ≠ VM.** Containers share the host kernel. For hostile multi-tenant code, production systems add gVisor (`--runtime=runsc`), Firecracker microVMs, or a remote sandbox service. For a single developer running model-written code with approval, a hardened container is the right trade-off.
+
+### lint_python
+
+Static analysis is the safe first step: find problems **without** running anything. `ruff` (rules E4/E7/E9/F/B/UP/SIM/PLE: real bugs, not style opinions) and `bandit` (security: B602 shell injection/CWE-78, B301 pickle/CWE-502, B307 eval, B324 weak hashes/CWE-327, hard-coded passwords...). Both run as `python -m ...` with a fixed argument list. Inline snippets are written to a private temp dir, never the workspace.
+
+### scan_dependencies
+
+Same approach as `pip-audit`: parse pins, **one batched** `POST /v1/querybatch` for all packages, then fetch each advisory once and **cache it for 24h** on disk (`data/cache/osv/`). Retries with exponential backoff on 429/5xx and honours `Retry-After`. Unpinned requirements (`langgraph>=1.2`) are reported separately: you can't say whether "some version ≥1.2" is vulnerable, which is why production projects scan a **lock file**.
+
+### We ran the tools on Foreman itself
+
+`bash scripts/check.sh` found one real issue in Phase 3 code: `urllib.request.urlopen` accepts `file://`, so a bad `OLLAMA_BASE_URL` could read local files (bandit B310). Fixed with a scheme check and a test. The two `/tmp` warnings in the sandbox are false positives (that `/tmp` is the container's RAM disk) and are marked `# nosec` **with the reason**: never suppress silently.
+
+### Known limitations (4.2)
+
+- Containers share the host kernel (see above).
+- `scan_dependencies` reads `requirements*.txt` only; lock files (`uv.lock`, `poetry.lock`) and other ecosystems (npm, Go) are future work.
+- Bandit/ruff are pattern-based: no data-flow analysis (that's CodeQL/Semgrep Pro territory).

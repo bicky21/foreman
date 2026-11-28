@@ -37,7 +37,7 @@ def main() -> int:
         print(f"ERROR: {model_name} is not pulled. Installed: {', '.join(installed) or 'none'}")
         return 1
 
-    model = get_chat_model(settings, model=model_name, reasoning=True if args.think else False)
+    model = get_chat_model(settings, model=model_name, reasoning=bool(args.think))
     messages = [SystemMessage("You are a concise technical assistant."), HumanMessage(args.prompt)]
 
     print(f"[{model_name}] ", end="", flush=True)

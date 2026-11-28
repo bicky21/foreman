@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -83,10 +84,18 @@ def _import(module: str, attr: str, package: str) -> Any:
 # --- Ollama helpers (stdlib only, no extra dependency) ----------------------
 
 
+def _http_base(base_url: str) -> str:
+    """urlopen also accepts file:// and ftp://; a bad OLLAMA_BASE_URL must not read local files."""
+    url = base_url.rstrip("/")
+    if urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
+        raise LLMConfigError(f"OLLAMA_BASE_URL must be http(s)://, got {base_url!r}")
+    return url
+
+
 def ollama_models(base_url: str = "http://localhost:11434", timeout: float = 3.0) -> list[str]:
     """Names of locally installed models. Raises LLMConfigError if Ollama is unreachable."""
     try:
-        with urllib.request.urlopen(f"{base_url.rstrip('/')}/api/tags", timeout=timeout) as resp:
+        with urllib.request.urlopen(f"{_http_base(base_url)}/api/tags", timeout=timeout) as resp:  # nosec B310 - scheme checked
             data = json.load(resp)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise LLMConfigError(f"Ollama is not reachable at {base_url}. Is it running?") from exc
@@ -104,10 +113,10 @@ def ollama_available(base_url: str = "http://localhost:11434") -> bool:
 def unload_ollama_model(model: str, base_url: str = "http://localhost:11434") -> None:
     """Ask Ollama to free a model's RAM now (keep_alive=0). Best effort."""
     body = json.dumps({"model": model, "keep_alive": 0}).encode()
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/api/generate", data=body, headers={"Content-Type": "application/json"}
-    )
     try:
-        urllib.request.urlopen(req, timeout=30).read()
-    except (urllib.error.URLError, TimeoutError, OSError):
-        pass
+        req = urllib.request.Request(
+            f"{_http_base(base_url)}/api/generate", data=body, headers={"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(req, timeout=30).read()  # nosec B310 - scheme checked
+    except (LLMConfigError, urllib.error.URLError, TimeoutError, OSError):
+        pass  # best effort by design

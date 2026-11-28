@@ -5,8 +5,11 @@ from pathlib import Path
 
 from app.observability.audit import AuditSink, JsonlAuditLog
 from app.security.policy import DEFAULT_POLICY, ToolPolicy
+from app.tools.deps_scan import make_scan_dependencies
 from app.tools.files import make_list_files, make_read_file
+from app.tools.lint import make_lint_python
 from app.tools.runtime import ToolRuntime
+from app.tools.sandbox import SandboxConfig, make_run_python
 from app.tools.secrets_scan import make_scan_secrets
 from app.tools.workspace import Workspace
 
@@ -22,8 +25,10 @@ def build_default_runtime(
     s = load_settings()
     ws = Workspace(workspace_dir or s.workspace_dir).ensure()
     runtime = ToolRuntime(policy=policy, audit=audit or JsonlAuditLog(s.data_dir / "audit" / "tool_calls.jsonl"))
-    for make in (make_list_files, make_read_file, make_scan_secrets):
+    for make in (make_list_files, make_read_file, make_scan_secrets, make_lint_python):
         runtime.register(make(ws))
+    runtime.register(make_scan_dependencies(ws, cache_dir=s.data_dir / "cache" / "osv"))
+    runtime.register(make_run_python(ws, SandboxConfig(image=s.sandbox_image, memory_mb=s.sandbox_memory_mb)))
     return runtime
 
 

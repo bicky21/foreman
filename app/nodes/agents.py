@@ -6,7 +6,7 @@ LLM-backed subgraph with its own tools - the graph wiring stays the same.
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from app.schemas.state import ForemanState
 

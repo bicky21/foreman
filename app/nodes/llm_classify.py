@@ -11,7 +11,8 @@ Design rules:
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from langchain_core.prompts import ChatPromptTemplate
 

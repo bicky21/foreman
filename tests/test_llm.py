@@ -104,3 +104,13 @@ def test_schema_rejects_bad_values() -> None:
         TaskClassification(category="cooking", confidence=0.5, reason="x")
     with pytest.raises(ValueError):
         TaskClassification(category="coding", confidence=1.5, reason="x")
+
+
+def test_ollama_helpers_refuse_non_http_urls() -> None:
+    import pytest
+
+    from app.services.llm import LLMConfigError, ollama_available, ollama_models
+
+    with pytest.raises(LLMConfigError, match="http"):
+        ollama_models("file:///etc/passwd")
+    assert ollama_available("file:///etc") is False
