@@ -1,0 +1,10 @@
+# Exact installed versions are recorded in requirements-lock.txt by scripts/setup.ps1.
+
+# Phase 1
+langgraph>=1.2,<2
+python-dotenv>=1.0,<2
+pytest>=8,<10
+
+# Phase 3 - local LLM via Ollama. Paid providers are optional and NOT listed:
+#   pip install langchain-anthropic | langchain-openai | langchain-google-genai
+langchain-ollama>=1.2,<2
