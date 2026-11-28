@@ -5,6 +5,7 @@ Skipped unless you opt in, because they are slow and need Ollama running:
     python -m pytest -m live -v
 """
 
+import dataclasses
 import os
 
 import pytest
@@ -23,6 +24,13 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def settings():
     s = load_settings()
+    if s.llm_provider != "ollama":
+        # These tests are about the LOCAL model: when the main provider is a cloud one,
+        # test the Ollama fallback model instead.
+        model = os.getenv("FOREMAN_OLLAMA_TEST_MODEL") or s.llm_fallback_model
+        if not model:
+            pytest.skip("provider is not ollama and FOREMAN_LLM_FALLBACK_MODEL is empty")
+        s = dataclasses.replace(s, llm_provider="ollama", llm_model=model)
     if not ollama_available(s.ollama_base_url):
         pytest.skip("Ollama is not running")
     if s.llm_model not in ollama_models(s.ollama_base_url):

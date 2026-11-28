@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 import sys
 import time
@@ -49,6 +50,11 @@ def main() -> int:
     args = ap.parse_args()
 
     s = load_settings()
+    # Surface the provider SDK's own retry messages (e.g. "Retrying request in 7s" on a 429),
+    # which otherwise look like an unexplained freeze.
+    logging.basicConfig(format="  [sdk] %(message)s")
+    for name in ("groq._base_client", "openai._base_client", "anthropic._base_client"):
+        logging.getLogger(name).setLevel(logging.INFO)
     print(f"agent={args.agent}  provider={s.llm_provider}  model={s.llm_model}  "
           f"fallback={s.llm_fallback_model or 'none'}  workspace={s.workspace_dir}")
     runtime = build_default_runtime()
@@ -62,7 +68,7 @@ def main() -> int:
     t0 = time.perf_counter()
     state: dict = {"messages": [HumanMessage(args.task)]}
     try:
-        _stream(graph, state)
+        _stream(graph, state, s.llm_model)
     except KeyboardInterrupt:
         print("\nStopped by user.")
         return 130
@@ -83,18 +89,26 @@ def main() -> int:
     return 0
 
 
-def _stream(graph, state: dict) -> None:
+def _stream(graph, state: dict, primary_model: str) -> None:
+    t_last = time.perf_counter()
     for update in graph.stream({"messages": state["messages"]}, stream_mode="updates"):
+        now = time.perf_counter()
+        took, t_last = now - t_last, now
         for node, delta in update.items():
             for m in delta.get("messages", []):
                 state.setdefault("all", []).append(m)
                 if isinstance(m, AIMessage):
-                    state["tokens"] = state.get("tokens", 0) + (m.usage_metadata or {}).get("total_tokens", 0)
+                    tok = (m.usage_metadata or {}).get("total_tokens", 0)
+                    state["tokens"] = state.get("tokens", 0) + tok
+                    meta = m.response_metadata or {}
+                    served_by = meta.get("model_name") or meta.get("model") or "?"
+                    flag = "" if primary_model in served_by else "  <-- FALLBACK"
+                    print(f"  [{node}] model={served_by} {took:.1f}s {tok} tokens{flag}")
                     for c in m.tool_calls:
                         print(f"  [{node}] -> {c['name']}({json.dumps(redact_obj(c['args']))[:160]})")
                 elif isinstance(m, ToolMessage):
                     st = _STATUS.search(str(m.content))
-                    print(f"  [{node}] <- {m.name}: {st.group(1) if st else '?'} ({len(str(m.content))} chars)")
+                    print(f"  [{node}] <- {m.name}: {st.group(1) if st else '?'} ({len(str(m.content))} chars, {took:.1f}s)")
 
 
 if __name__ == "__main__":

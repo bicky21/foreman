@@ -328,3 +328,48 @@ def test_same_vulnerability_from_two_databases_is_reported_once(ws) -> None:
     [adv] = r.data["vulnerable"][0]["advisories"]
     assert adv["id"] == JINJA_VULN["id"]  # GHSA preferred: it has the severity
     assert not any(q.url.path.endswith("PYSEC-2019-217") for q in osv.requests)  # duplicate never even fetched
+
+
+# --- safe upgrade version (deterministic, not left to the LLM) -------------
+
+from app.tools.deps_scan import Advisory, affected_intervals, safe_upgrade  # noqa: E402
+
+
+def _adv(vid: str, events: list[dict], pkg: str = "jinja2") -> tuple:
+    raw = {"id": vid, "affected": [{"package": {"name": pkg, "ecosystem": "PyPI"},
+                                     "ranges": [{"type": "ECOSYSTEM", "events": events}]}]}
+    fixed = [e["fixed"] for e in events if "fixed" in e]
+    adv = Advisory(id=vid, aliases=[], summary="", severity="medium", fixed_in=fixed, url="")
+    return (adv, *affected_intervals(raw, pkg))
+
+
+def test_safe_version_covers_all_advisories_like_the_real_jinja2_case() -> None:
+    """The live run: the LLM said 'upgrade to 2.10.1' although one CVE is only fixed in 3.1.6."""
+    advs = [_adv(f"A{i}", [{"introduced": "0"}, {"fixed": f}])
+            for i, f in enumerate(["2.10.1", "2.11.3", "3.1.3", "3.1.4", "3.1.5", "3.1.6"])]
+    assert safe_upgrade("2.10", advs) == ("3.1.6", [])
+
+
+def test_safe_version_handles_backport_branches() -> None:
+    # A: fixed on two branches (1.2.5 and 2.0.3). B: fixed only in 2.0.1.
+    a = _adv("A", [{"introduced": "0"}, {"fixed": "1.2.5"}, {"introduced": "2.0.0"}, {"fixed": "2.0.3"}])
+    b = _adv("B", [{"introduced": "0"}, {"fixed": "2.0.1"}])
+    # 1.2.5 is still hit by B; 2.0.1 is still hit by A's 2.x range: the answer is 2.0.3.
+    assert safe_upgrade("1.2.0", [a, b]) == ("2.0.3", [])
+
+
+def test_safe_version_reports_unfixed_and_last_affected() -> None:
+    nofix = _adv("N", [{"introduced": "0"}])
+    assert safe_upgrade("1.0", [nofix]) == (None, ["N"])
+    la = _adv("L", [{"introduced": "0"}, {"last_affected": "1.4"}])
+    fix = _adv("F", [{"introduced": "0"}, {"fixed": "1.5"}])
+    assert safe_upgrade("1.0", [la, fix]) == ("1.5", [])  # 1.5 is past L's last_affected: L is fixed too
+    assert safe_upgrade("1.0", [la]) == (">1.4", [])  # only a bound is known
+    # One advisory with no fix must not block the upgrade that fixes the rest.
+    assert safe_upgrade("1.0", [nofix, fix]) == ("1.5", ["N"])
+
+
+def test_scan_output_includes_safe_version(ws) -> None:
+    r = deps_rt(ws, FakeOsv()).execute("scan_dependencies", {"packages": [{"name": "jinja2", "version": "2.4.1"}]}, SEC)
+    vp = r.data["vulnerable"][0]
+    assert vp["safe_version"] == "2.10.1" and vp["unfixed"] == []

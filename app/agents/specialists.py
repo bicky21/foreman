@@ -45,7 +45,8 @@ SPECIALISTS: dict[str, Specialist] = {
         "You are Foreman's application-security agent. For a security review, cover: leaked secrets "
         "(scan_secrets), vulnerable dependencies (scan_dependencies on requirements files), and insecure code "
         "(lint_python). Report each finding with severity, evidence (file:line, CVE/GHSA id, CWE) and the fix. "
-        "Rank critical and high issues first. Never print a secret value; refer to it by file:line.",
+        "Rank critical and high issues first. Never print a secret value; refer to it by file:line. "
+        "For dependency upgrades, recommend exactly the safe_version the tool computed, per package.",
         max_steps=10,
     ),
     "support": Specialist(

@@ -21,6 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
+from packaging.version import InvalidVersion, Version
 from pydantic import Field, model_validator
 
 from app.tools.base import Risk, ToolFailure, ToolInput, ToolOutput, ToolSpec
@@ -69,6 +70,10 @@ class VulnerablePackage(ToolOutput):
     name: str
     version: str
     advisories: list[Advisory]
+    # Lowest released fix that is outside EVERY advisory's affected range, computed from OSV
+    # ranges, not guessed. None = no single version fixes all of them (see unfixed).
+    safe_version: str | None
+    unfixed: list[str]  # advisory ids with no fix newer than the current version
 
 
 class ScanDepsOutput(ToolOutput):
@@ -157,6 +162,89 @@ class OsvClient:
         return data
 
 
+Interval = tuple[Version | None, Version | None, bool]  # (introduced, end, end_inclusive); None = unbounded
+
+
+def _v(text: str) -> Version | None:
+    try:
+        return None if text in ("0", "") else Version(text)
+    except InvalidVersion:
+        return None
+
+
+def affected_intervals(v: dict, package: str) -> tuple[list[Interval], list[Version]]:
+    """Affected version intervals and explicit affected versions for one package, from OSV ranges."""
+    intervals: list[Interval] = []
+    explicit: list[Version] = []
+    for aff in v.get("affected", []):
+        pkg = aff.get("package", {})
+        if pkg.get("ecosystem") != "PyPI" or normalize(pkg.get("name", "")) != normalize(package):
+            continue
+        explicit += [x for x in (_v(s) for s in aff.get("versions", [])) if x]
+        for rng in aff.get("ranges", []):
+            if rng.get("type") not in ("ECOSYSTEM", "SEMVER"):
+                continue
+            start: Version | None = None
+            open_ = False
+            for ev in rng.get("events", []):
+                if "introduced" in ev:
+                    start, open_ = _v(ev["introduced"]), True
+                elif "fixed" in ev and open_:
+                    intervals.append((start, _v(ev["fixed"]), False))
+                    open_ = False
+                elif "last_affected" in ev and open_:
+                    intervals.append((start, _v(ev["last_affected"]), True))
+                    open_ = False
+            if open_:
+                intervals.append((start, None, False))
+    return intervals, explicit
+
+
+def is_affected(version: Version, intervals: list[Interval], explicit: list[Version]) -> bool:
+    if version in explicit:
+        return True
+    for lo, hi, inclusive in intervals:
+        if lo is not None and version < lo:
+            continue
+        if hi is None or version < hi or (inclusive and version == hi):
+            return True
+    return False
+
+
+_FAR_FUTURE = Version("999999")
+
+
+def safe_upgrade(current: str, advisories: list[tuple[Advisory, list[Interval], list[Version]]]) -> tuple[str | None, list[str]]:
+    """(lowest safe version, advisory ids no release fixes).
+
+    An advisory is UNFIXED when even a far-future version is still inside its affected
+    range (open-ended range, no fix released). Those are reported, not allowed to block
+    the upgrade that fixes everything else.
+
+    Candidates are the advisories' own fix versions and versions just past a
+    last_affected bound. Every candidate is checked against every range, which handles
+    backport branches: a fix in 1.2.5 AND 2.0.3 for one advisory, 2.0.1 for another,
+    means 2.0.1 is NOT safe (still inside the first advisory's 2.x range).
+    """
+    cur = _v(current)
+    unfixed = [a.id for a, iv, ex in advisories if is_affected(_FAR_FUTURE, iv, ex)]
+    fixable = [(a, iv, ex) for a, iv, ex in advisories if a.id not in unfixed]
+    if not fixable:
+        return None, unfixed
+    cands: set[Version] = set()
+    for _, iv, _ in fixable:
+        for _lo, hi, inclusive in iv:
+            if hi is not None:
+                cands.add(Version(f"{hi.base_version}.post1") if inclusive else hi)
+    cands = {c for c in cands if cur is None or c > cur}
+    for cand in sorted(cands):
+        if not any(is_affected(cand, iv, ex) for _, iv, ex in fixable):
+            if str(cand).endswith(".post1"):  # "just past last_affected": point at the bound, not a fake release
+                return f">{cand.base_version.removesuffix('.post1')}", unfixed
+            return str(cand), unfixed
+    return None, unfixed
+
+
 def to_advisory(v: dict, package: str) -> Advisory:
     sev = str((v.get("database_specific") or {}).get("severity", "")).lower()
     fixed: list[str] = []
@@ -204,6 +292,7 @@ def make_scan_dependencies(
                 fetched = 0
                 for pkg, ids in zip(packages, osv.query_batch(packages), strict=True):
                     advisories: list[Advisory] = []
+                    ranged: list[tuple[Advisory, list[Interval], list[Version]]] = []
                     known: set[str] = set()  # ids + aliases already reported for this package
                     # GHSA first: it usually carries a severity; PYSEC/CVE duplicates are then skipped.
                     for vid in sorted(ids, key=lambda i: (not i.startswith("GHSA-"), i)):
@@ -212,13 +301,17 @@ def make_scan_dependencies(
                         if fetched >= MAX_VULN_DETAILS:
                             break
                         fetched += 1
-                        adv = to_advisory(osv.vuln(vid) or {"id": vid}, pkg.name)
+                        raw = osv.vuln(vid) or {"id": vid}
+                        adv = to_advisory(raw, pkg.name)
                         if adv.id in known or known & set(adv.aliases):
                             continue  # same vulnerability under another database's name
                         known |= {adv.id, *adv.aliases}
                         advisories.append(adv)
+                        ranged.append((adv, *affected_intervals(raw, pkg.name)))
                     if advisories:
-                        vulnerable.append(VulnerablePackage(name=pkg.name, version=pkg.version, advisories=advisories))
+                        safe, unfixed = safe_upgrade(pkg.version, ranged)
+                        vulnerable.append(VulnerablePackage(name=pkg.name, version=pkg.version, advisories=advisories,
+                                                            safe_version=safe, unfixed=unfixed))
                         for a in advisories:
                             counts[a.severity] = counts.get(a.severity, 0) + 1
         return ScanDepsOutput(
@@ -230,7 +323,8 @@ def make_scan_dependencies(
         name="scan_dependencies",
         description="Check pinned Python dependencies (a requirements*.txt in the workspace, or a list of "
         "{name, version}) for known vulnerabilities using the OSV.dev database. Returns advisories with "
-        "CVE/GHSA ids, severity and the versions that fix them. Sends only package names and versions.",
+        "CVE/GHSA ids and severity, plus safe_version: the lowest version that fixes ALL advisories, computed "
+        "from OSV ranges. Always recommend safe_version, never a single advisory's fix. Sends only names and versions.",
         input_model=ScanDepsInput,
         output_model=ScanDepsOutput,
         func=scan_dependencies,

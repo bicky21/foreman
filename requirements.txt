@@ -10,6 +10,7 @@ pytest>=8,<10
 langchain-ollama>=1.2,<2
 
 # Phase 4 - tools
+packaging>=24       # version comparison for safe-upgrade calculation
 httpx>=0.28,<1          # OSV.dev client (already pulled in by langchain; pinned here because we import it)
 ruff>=0.14,<1           # lint_python: bug and pattern checks
 bandit>=1.8,<2          # lint_python: security checks

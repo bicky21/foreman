@@ -205,3 +205,16 @@ flowchart LR
 - Approval is a terminal prompt, synchronous, and lost if the process dies (Phase 7: `interrupt()` + resume).
 - BM25 matches words, not meaning ("RAM" won't match "memory"); vector search arrives in Phase 5.
 - Prompt-injection defences reduce the risk but don't eliminate it. The hard guarantees are permissions, the jail, the sandbox and approval.
+
+## 4.4 — Fixes from the first live run on Groq
+
+The first real run (all four agents, `openai/gpt-oss-120b`) worked end to end. Reading the output critically found four problems:
+
+| Seen in the live run | Root cause | Fix |
+|---|---|---|
+| Security report: "CVE-2025-27516 covered by upgrading jinja2 to ≥ 2.10.1". It is fixed only in **3.1.6**. Following the advice leaves 6 CVEs open | The LLM merged fix versions across advisories itself, and got it wrong | `scan_dependencies` now returns `safe_version`, computed from OSV affected **ranges**. The prompt says to recommend exactly that |
+| 86–170 s per agent run, no way to tell why | No per-step observability: Groq 429 retries, or a silent fallback to Qwen on CPU? | `run_agent.py` prints the serving model, latency and tokens per step, flags `FALLBACK`, and shows SDK retry messages |
+| 4 Ollama live tests skipped ("openai/gpt-oss-120b not pulled") | Tests assumed the main provider is Ollama | They now test the configured fallback model |
+| Coding agent printed the exploit output twice, in different orders | The model restated tool output instead of quoting it | Not fixed yet: Phase 10 adds an output-grounding check |
+
+**The principle: don't ask the model for what code can compute.** Version-range arithmetic, counts and dates are deterministic. Put them in the tool's output, and let the model explain and prioritise. The safe-version logic handles backports: if advisory A is fixed in 1.2.5 **and** 2.0.3, and advisory B only in 2.0.1, then 2.0.1 is *not* safe, because it's still inside A's 2.x range. The answer is 2.0.3. An advisory with no fix at all is reported in `unfixed` and doesn't block the upgrade that fixes the rest.
