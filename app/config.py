@@ -13,7 +13,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_SECRET_FIELDS = {"anthropic_api_key", "openai_api_key", "google_api_key"}
+_SECRET_FIELDS = {"anthropic_api_key", "openai_api_key", "google_api_key", "groq_api_key"}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -35,6 +35,7 @@ class Settings:
     env: str = "dev"
     log_level: str = "INFO"
     data_dir: Path = PROJECT_ROOT / "data"
+    workspace_dir: Path = PROJECT_ROOT / "workspace"  # the only folder tools may read
 
     # LLM
     llm_provider: str = "ollama"
@@ -49,6 +50,7 @@ class Settings:
     anthropic_api_key: str = field(default="", repr=False)
     openai_api_key: str = field(default="", repr=False)
     google_api_key: str = field(default="", repr=False)
+    groq_api_key: str = field(default="", repr=False)
 
     def safe_dict(self) -> dict[str, str]:
         """Settings as a dict with secrets masked - safe to log."""
@@ -68,11 +70,15 @@ def load_settings(env_file: Path | None = None) -> Settings:
     data_dir = Path(_env("FOREMAN_DATA_DIR", "./data"))
     if not data_dir.is_absolute():
         data_dir = PROJECT_ROOT / data_dir
+    workspace_dir = Path(_env("FOREMAN_WORKSPACE_DIR", "./workspace")).expanduser()
+    if not workspace_dir.is_absolute():
+        workspace_dir = PROJECT_ROOT / workspace_dir
     reasoning = _env_bool_or_none("FOREMAN_LLM_REASONING") if _env("FOREMAN_LLM_REASONING") else False
     return Settings(
         env=_env("FOREMAN_ENV", "dev"),
         log_level=_env("FOREMAN_LOG_LEVEL", "INFO").upper(),
         data_dir=data_dir,
+        workspace_dir=workspace_dir,
         llm_provider=_env("FOREMAN_LLM_PROVIDER", "ollama").lower(),
         llm_model=_env("FOREMAN_LLM_MODEL", "lfm3:1.7b"),
         llm_temperature=float(_env("FOREMAN_LLM_TEMPERATURE", "0") or 0),
@@ -83,4 +89,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         anthropic_api_key=_env("ANTHROPIC_API_KEY"),
         openai_api_key=_env("OPENAI_API_KEY"),
         google_api_key=_env("GOOGLE_API_KEY"),
+        groq_api_key=_env("GROQ_API_KEY"),
     )
