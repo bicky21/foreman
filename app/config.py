@@ -47,6 +47,7 @@ class Settings:
     llm_num_ctx: int = 4096
     llm_timeout_s: float = 120.0
     ollama_base_url: str = "http://localhost:11434"
+    llm_fallback_model: str = ""  # Ollama model used when the cloud provider fails; empty = no fallback
 
     # Secrets (optional paid providers)
     anthropic_api_key: str = field(default="", repr=False)
@@ -90,6 +91,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_num_ctx=int(_env("FOREMAN_LLM_NUM_CTX", "4096") or 4096),
         llm_timeout_s=float(_env("FOREMAN_LLM_TIMEOUT_S", "120") or 120),
         ollama_base_url=_env("OLLAMA_BASE_URL", "http://localhost:11434"),
+        llm_fallback_model=_env("FOREMAN_LLM_FALLBACK_MODEL"),
         anthropic_api_key=_env("ANTHROPIC_API_KEY"),
         openai_api_key=_env("OPENAI_API_KEY"),
         google_api_key=_env("GOOGLE_API_KEY"),

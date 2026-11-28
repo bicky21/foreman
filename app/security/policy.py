@@ -44,8 +44,8 @@ DEFAULT_POLICY = ToolPolicy(
     roles={
         "research_agent": _p("list_files", "read_file", "search_docs"),
         "coding_agent": _p("list_files", "read_file", "run_python", "lint_python", "search_docs"),
-        "security_agent": _p("list_files", "read_file", "scan_secrets", "scan_dependencies", "lint_python"),
-        "support_agent": _p("list_files", "read_file", "system_diagnostics", "search_docs"),
+        "security_agent": _p("list_files", "read_file", "scan_secrets", "scan_dependencies", "lint_python", "search_docs"),
+        "support_agent": _p("list_files", "read_file", "system_diagnostics", "system_logs", "search_docs"),
         # Humans with the admin role (Phase 9) may call anything, still with approval for risky tools.
         "admin": _p("*"),
     }

@@ -31,6 +31,9 @@ from app.tools.base import Risk, ToolFailure, ToolInput, ToolOutput, ToolSpec
 from app.tools.workspace import Workspace
 
 MAX_CODE_CHARS = 20_000
+# This is /tmp INSIDE the container (a size-capped RAM disk), never the host's /tmp,
+# so bandit's B108 (insecure temp dir) does not apply.
+CONTAINER_TMP = "/tmp"  # nosec B108
 MAX_STREAM_CHARS = 8_000
 
 
@@ -78,7 +81,7 @@ def build_docker_argv(cfg: SandboxConfig, name: str, workspace: Path | None) -> 
         "--name", name,
         "--network", "none",
         "--read-only",
-        "--tmpfs", f"/tmp:rw,nosuid,nodev,size={cfg.tmpfs_mb}m",  # nosec B108 - container RAM disk, not host /tmp
+        "--tmpfs", f"{CONTAINER_TMP}:rw,nosuid,nodev,size={cfg.tmpfs_mb}m",
         "--memory", f"{cfg.memory_mb}m",
         "--memory-swap", f"{cfg.memory_mb}m",
         "--cpus", str(cfg.cpus),
@@ -88,8 +91,8 @@ def build_docker_argv(cfg: SandboxConfig, name: str, workspace: Path | None) -> 
         "--user", "65534:65534",
         "--env", "PYTHONDONTWRITEBYTECODE=1",
         "--env", "PYTHONUNBUFFERED=1",
-        "--env", "HOME=/tmp",
-        "--workdir", "/tmp",  # nosec B108 - inside the container
+        "--env", f"HOME={CONTAINER_TMP}",
+        "--workdir", CONTAINER_TMP,
     ]
     if workspace is not None:
         argv += ["--volume", f"{workspace}:/workspace:ro"]

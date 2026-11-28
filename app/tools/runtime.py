@@ -154,17 +154,20 @@ class ToolRuntime:
 
     # --- LangChain / LangGraph bridge -------------------------------------
 
-    def as_langchain_tools(self, ctx: ToolContext) -> list[BaseTool]:
-        """Tools this role may use, as LangChain tools for bind_tools() and ToolNode.
+    def as_langchain_tools(self, ctx: ToolContext, *, only_permitted: bool = True) -> list[BaseTool]:
+        """Tools as LangChain tools, for bind_tools() (what the model SEES) and ToolNode (what can RUN).
 
-        The JSON schema is passed as a plain dict, so LangChain does not
-        validate arguments itself: validation happens in the runtime, where it
-        is audited and returned to the model as a structured error.
+        Use only_permitted=True for the model and False for the executor. Then a
+        forbidden call (hallucinated or prompt-injected) still reaches the runtime,
+        which denies it AND audits it. Otherwise ToolNode rejects it silently and the
+        most important security signal never reaches the audit log.
+
+        The JSON schema is passed as a plain dict, so LangChain does not validate
+        arguments itself: validation happens in the runtime, where it is audited and
+        returned to the model as a structured error.
         """
-        tools: list[BaseTool] = []
-        for spec in self.tools_for(ctx.role):
-            tools.append(_make_lc_tool(self, spec, ctx))
-        return tools
+        specs = self.tools_for(ctx.role) if only_permitted else [self._specs[n] for n in self.names]
+        return [_make_lc_tool(self, spec, ctx) for spec in specs]
 
 
 def _make_lc_tool(runtime: ToolRuntime, spec: ToolSpec[Any, Any], ctx: ToolContext) -> BaseTool:

@@ -6,7 +6,7 @@ Phase 4 ships in three pushes:
 |---|---|---|
 | 4.1 | Tool runtime (gateway), workspace jail, `list_files`, `read_file`, `scan_secrets` | ✅ |
 | 4.2 | Docker code sandbox `run_python`, `lint_python` (ruff + bandit), `scan_dependencies` (OSV.dev) | ✅ |
-| 4.3 | `system_diagnostics`, `search_docs`, Groq provider with Ollama fallback, ReAct agent loop | ⏳ |
+| 4.3 | `system_diagnostics`, `system_logs`, `search_docs`, Groq provider with Ollama fallback, ReAct agent loop | ✅ |
 
 ## 4.1 — The tool runtime
 
@@ -155,3 +155,53 @@ Same approach as `pip-audit`: parse pins, **one batched** `POST /v1/querybatch` 
 - Containers share the host kernel (see above).
 - `scan_dependencies` reads `requirements*.txt` only; lock files (`uv.lock`, `poetry.lock`) and other ecosystems (npm, Go) are future work.
 - Bandit/ruff are pattern-based: no data-flow analysis (that's CodeQL/Semgrep Pro territory).
+
+## 4.3 — The agent loop, diagnostics, docs search, Groq
+
+| File | Role |
+|---|---|
+| `app/agents/tool_agent.py` | ReAct agent as an explicit `StateGraph`: step budget, context budget, clean termination |
+| `app/agents/specialists.py` | research / coding / security / support: same engine, different role, prompt, budget |
+| `app/services/llm.py` | `groq` provider; `get_agent_model()` = tools bound + Ollama fallback |
+| `app/tools/diagnostics.py` | `system_diagnostics` (psutil, READ_ONLY), `system_logs` (journal, SENSITIVE) |
+| `app/tools/search.py` | `search_docs`: BM25 over workspace files, heading-aware chunks, `file:line` citations |
+| `scripts/run_agent.py` | Run any specialist with live tool trace and approval prompts |
+| `tests/test_agent.py` | 16 tests with a scripted model + 1 live Groq test |
+
+### The graph
+
+```mermaid
+flowchart LR
+    S([START]) --> A[agent<br/>system prompt + compacted history<br/>model.bind_tools]
+    A -->|no tool calls| E([END])
+    A -->|tool calls, steps &lt; max| T[tools<br/>ToolNode -> ToolRuntime]
+    A -->|tool calls, steps = max| L[limit<br/>answer pending calls, explain]
+    T --> A
+    L --> E
+```
+
+**ReAct, concretely.** The model never runs anything. It returns an `AIMessage` whose `tool_calls` list says "call `scan_secrets` with `{path: "."}`". The conditional edge reads that list: calls → `tools` node, none → `END`. `ToolNode` runs the calls (in parallel), appends one `ToolMessage` per call id, and the edge `tools → agent` gives the model the results. `add_messages` is the reducer that appends instead of overwriting.
+
+**Why build it by hand?** Prebuilt helpers hide the decisions you need to own in production:
+
+| Concern | What we do | Why |
+|---|---|---|
+| Runaway loops | `max_steps` per specialist, then a `limit` node | A confused model can call tools forever and burn the daily quota |
+| Context and token budget | `compact_history`: latest tool results up to 6,000 chars, older ones 700 | Groq free tier = **8K tokens/minute**; one big file would exhaust it. State keeps the full text, only the prompt is compacted |
+| Dangling tool calls | `limit` answers every pending call with a ToolMessage | Providers reject histories where a tool call has no result. It also keeps resumable threads (Phase 5) valid |
+| Forbidden tools | Model is offered only its role's tools; the executor knows all tools | A prompt-injected call to `run_python` from the research agent reaches the runtime, is **denied and audited**. With the default wiring, ToolNode rejects it silently and the attempt never reaches the audit log. A test caught this. |
+| Provider failure | `primary.with_fallbacks([ollama])` | 429 or a network drop: the same messages go to your local model |
+
+**Groq.** `FOREMAN_LLM_PROVIDER=groq`, `FOREMAN_LLM_MODEL=openai/gpt-oss-120b`. Free tier is about 30 requests/min, 1K/day, 8K tokens/min (check console.groq.com → Limits for your account). `max_retries=2` lets the client retry 429s itself before the Ollama fallback takes over.
+
+**Diagnostics without a shell.** The model picks checks from an **enum** (`cpu`, `memory`, `disk`...). It can never supply a command. `system_logs` runs exactly two fixed argv lists (`systemctl --failed`, `journalctl --priority=err`) and needs approval, because logs can contain personal data. Process **command lines are never collected**: they often contain tokens.
+
+**BM25 in 30 lines.** `score = Σ idf(t) · tf·(k1+1) / (tf + k1·(1 − b + b·len/avglen))`. Rare words count more (idf), repeats have diminishing returns (k1 = 1.5), long chunks don't win just by being long (b = 0.75). Markdown is chunked per heading so a hit lands on a section, not a random window. The index is rebuilt only when a file's mtime or size changes.
+
+### Known limitations (Phase 4)
+
+- The router (Phase 2) and the specialists aren't connected yet: Phase 6 makes the orchestrator delegate to them.
+- No memory between runs: each `run_agent.py` call starts fresh (Phase 5 adds checkpointers and thread IDs).
+- Approval is a terminal prompt, synchronous, and lost if the process dies (Phase 7: `interrupt()` + resume).
+- BM25 matches words, not meaning ("RAM" won't match "memory"); vector search arrives in Phase 5.
+- Prompt-injection defences reduce the risk but don't eliminate it. The hard guarantees are permissions, the jail, the sandbox and approval.

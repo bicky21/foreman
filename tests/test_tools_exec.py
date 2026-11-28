@@ -176,7 +176,7 @@ safe_pkg==1.0.0
 JINJA_VULN = {
     "id": "GHSA-462w-v97r-4m45",
     "summary": "Jinja2 sandbox escape via string formatting",
-    "aliases": ["CVE-2019-10906"],
+    "aliases": ["CVE-2019-10906", "PYSEC-2019-217"],  # as real OSV data has it
     "database_specific": {"severity": "HIGH"},
     "affected": [{"package": {"name": "jinja2", "ecosystem": "PyPI"},
                   "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.10.1"}]}]}],
@@ -229,7 +229,7 @@ def test_scan_dependencies_reports_advisory_with_fix(ws) -> None:
     [vp] = d["vulnerable"]
     assert (vp["name"], vp["version"]) == ("Jinja2", "2.4.1")
     adv = vp["advisories"][0]
-    assert adv["aliases"] == ["CVE-2019-10906"] and adv["severity"] == "high" and adv["fixed_in"] == ["2.10.1"]
+    assert adv["aliases"] == ["CVE-2019-10906", "PYSEC-2019-217"] and adv["severity"] == "high" and adv["fixed_in"] == ["2.10.1"]
     assert d["counts_by_severity"] == {"high": 1}
     assert sum(1 for q in osv.requests if q.url.path == "/v1/querybatch") == 1  # one batched call, not N
 
@@ -308,3 +308,23 @@ def test_live_osv_finds_known_jinja2_cve(ws) -> None:
     r = rt.execute("scan_dependencies", {"packages": [{"name": "jinja2", "version": "2.4.1"}]}, SEC)
     assert r.ok and r.data["vulnerable"], r
     assert any(a["fixed_in"] for a in r.data["vulnerable"][0]["advisories"])
+
+
+def test_same_vulnerability_from_two_databases_is_reported_once(ws) -> None:
+    pysec = {"id": "PYSEC-2019-217", "summary": "dup", "aliases": ["CVE-2019-10906", "GHSA-462w-v97r-4m45"]}
+
+    class TwoNames(FakeOsv):
+        def handler(self, request):
+            if request.url.path == "/v1/querybatch":
+                self.requests.append(request)
+                return httpx.Response(200, json={"results": [{"vulns": [{"id": "PYSEC-2019-217"}, {"id": JINJA_VULN["id"]}]}]})
+            if request.url.path.endswith("PYSEC-2019-217"):
+                self.requests.append(request)
+                return httpx.Response(200, json=pysec)
+            return super().handler(request)
+
+    osv = TwoNames()
+    r = deps_rt(ws, osv).execute("scan_dependencies", {"packages": [{"name": "jinja2", "version": "2.4.1"}]}, SEC)
+    [adv] = r.data["vulnerable"][0]["advisories"]
+    assert adv["id"] == JINJA_VULN["id"]  # GHSA preferred: it has the severity
+    assert not any(q.url.path.endswith("PYSEC-2019-217") for q in osv.requests)  # duplicate never even fetched

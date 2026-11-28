@@ -204,11 +204,19 @@ def make_scan_dependencies(
                 fetched = 0
                 for pkg, ids in zip(packages, osv.query_batch(packages), strict=True):
                     advisories: list[Advisory] = []
-                    for vid in ids:
+                    known: set[str] = set()  # ids + aliases already reported for this package
+                    # GHSA first: it usually carries a severity; PYSEC/CVE duplicates are then skipped.
+                    for vid in sorted(ids, key=lambda i: (not i.startswith("GHSA-"), i)):
+                        if vid in known:
+                            continue
                         if fetched >= MAX_VULN_DETAILS:
                             break
                         fetched += 1
-                        advisories.append(to_advisory(osv.vuln(vid) or {"id": vid}, pkg.name))
+                        adv = to_advisory(osv.vuln(vid) or {"id": vid}, pkg.name)
+                        if adv.id in known or known & set(adv.aliases):
+                            continue  # same vulnerability under another database's name
+                        known |= {adv.id, *adv.aliases}
+                        advisories.append(adv)
                     if advisories:
                         vulnerable.append(VulnerablePackage(name=pkg.name, version=pkg.version, advisories=advisories))
                         for a in advisories:
