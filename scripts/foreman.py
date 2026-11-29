@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 
+from app.agents.reviewer import build_reviewer  # noqa: E402
 from app.agents.specialists import build_specialist  # noqa: E402
 from app.config import load_settings  # noqa: E402
 from app.graphs.orchestrator import build_orchestrator  # noqa: E402
@@ -50,6 +51,7 @@ def main() -> int:
     ap.add_argument("task")
     ap.add_argument("--thread", help="conversation id to continue")
     ap.add_argument("--concurrency", type=int, default=2, help="max specialists running at once (default 2)")
+    ap.add_argument("--no-review", action="store_true", help="skip the reviewer (saves 1-3 LLM calls per specialist)")
     args = ap.parse_args()
     try:
         thread_id = validate_thread_id(args.thread or f"foreman-{time.strftime('%Y%m%d-%H%M%S')}")
@@ -62,7 +64,8 @@ def main() -> int:
 
     s = load_settings()
     runtime = build_default_runtime()
-    print(f"foreman  provider={s.llm_provider} model={s.llm_model}  thread={thread_id}  concurrency={args.concurrency}")
+    print(f"foreman  provider={s.llm_provider} model={s.llm_model}  thread={thread_id}  "
+          f"concurrency={args.concurrency}  review={'off' if args.no_review else 'on'}")
     with open_checkpointer(s.data_dir / "foreman.db") as saver, open_store(s.data_dir / "memory.db") as store:
         try:
             planner = make_llm_planner(get_chat_model(s))
@@ -75,7 +78,8 @@ def main() -> int:
             return build_specialist(name, runtime, model_factory=lambda tools: get_agent_model(tools, s),
                                     approver=ask_human, thread_id=thread_id, store=store, summarizer=summarizer)
 
-        app = build_orchestrator(planner, specialist, checkpointer=saver, store=store)
+        reviewer = None if args.no_review else build_reviewer(get_chat_model(s))
+        app = build_orchestrator(planner, specialist, checkpointer=saver, store=store, reviewer=reviewer)
         config = {**thread_config(thread_id), "max_concurrency": max(1, args.concurrency)}
         t0 = time.perf_counter()
         owners: dict[tuple, str] = {}

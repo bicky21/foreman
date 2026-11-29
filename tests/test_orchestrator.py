@@ -199,3 +199,18 @@ def test_real_specialist_subgraph_collects_evidence_and_uses_parent_store(tmp_pa
         assert len(store.search(namespace("local"))) == 1  # memory written from inside the worker
         namespaces = {r[0] for r in saver.conn.execute("SELECT DISTINCT checkpoint_ns FROM checkpoints")}
         assert "" in namespaces and any(ns.startswith("worker:") for ns in namespaces)  # child steps persisted
+
+
+def test_planner_history_keeps_every_agent_section(saver) -> None:
+    """Live bug: a long 2-agent answer was cut from the END, so the security section vanished."""
+    planner = fixed_planner(("security", "audit it"), ("support", "check health"))
+    long = FakeSpecialists()
+    app = build_orchestrator(planner, long, checkpointer=saver)
+    ask(app, "audit exec_demo and check my laptop")
+    # make the stored answer long, like the live run (security first, support last)
+    state = app.get_state(thread_config("t")).values
+    big = "## Security agent\nCRITICAL: jinja2 CVE findings " + "x" * 5000 + "\n\n## Support agent\nswap 52% " + "y" * 5000
+    app.update_state(thread_config("t"), {"messages": [AIMessage(content=big, id=state["messages"][-1].id)]})
+    ask(app, "Which of the security issues is easiest to fix?")
+    _, history = planner.seen[-1]
+    assert "jinja2 CVE findings" in history and "swap 52%" in history and len(history) <= 3000

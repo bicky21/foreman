@@ -1,7 +1,7 @@
 """Phase 6: the Foreman orchestrator. A supervisor plans; specialists run in parallel as subgraphs.
 
-    START -> start_turn -> plan --(Send x N)--> worker (specialist subgraph) --+
-                               \\--(no subtasks)--> fallback ----------------+--> synthesize -> END
+    START -> start_turn -> plan --(Send x N)--> worker (specialist subgraph -> reviewer subgraph) --+
+                               \\--(no subtasks)--> fallback -------------------------------------+--> synthesize -> END
 
 Key LangGraph ideas:
   * Send (map-reduce): `plan` returns one Send("worker", payload) per subtask. LangGraph runs those
@@ -28,6 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Send
 
+from app.agents.reviewer import reviewer_notes
 from app.agents.tool_agent import final_answer
 from app.nodes.planner import Plan, Planner
 
@@ -61,16 +62,31 @@ class WorkerInput(TypedDict):
 SpecialistFactory = Callable[[str], Any]  # agent name -> compiled specialist graph (no checkpointer)
 
 
+HISTORY_SECTION_CHARS = 450  # per agent section of an answer
+
+
+def _compact_answer(text: str) -> str:
+    """Keep the START of every agent section, not the end of the whole answer.
+
+    Live bug: the history kept the last 3,000 chars of the conversation. In a 2-agent answer
+    the security section comes first and the support section last, so the planner only saw
+    the support report and routed "which of the SECURITY issues is easiest?" to support.
+    """
+    parts = text.split("\n## ")
+    return "\n## ".join(p[:HISTORY_SECTION_CHARS] + (" ..." if len(p) > HISTORY_SECTION_CHARS else "") for p in parts)
+
+
 def _history(messages: list[AnyMessage]) -> str:
     """Recent user/assistant turns for the planner (tool traffic lives inside the workers)."""
-    lines = []
+    lines: list[str] = []
     for m in messages[:-1]:
         if isinstance(m, HumanMessage):
             lines.append(f"USER: {m.content}")
         elif isinstance(m, AIMessage) and m.content:
-            lines.append(f"ASSISTANT: {m.content}")
-    text = "\n".join(lines)
-    return text[-HISTORY_CHARS:]
+            lines.append(f"ASSISTANT: {_compact_answer(str(m.content))}")
+    while lines and sum(len(x) for x in lines) > HISTORY_CHARS:
+        lines.pop(0)  # drop whole OLDEST turns, never the start of the latest answer
+    return "\n".join(lines)
 
 
 def collect_evidence(messages: list[AnyMessage]) -> list[dict]:
@@ -87,7 +103,9 @@ def collect_evidence(messages: list[AnyMessage]) -> list[dict]:
     return out
 
 
-def build_orchestrator(planner: Planner, specialist: SpecialistFactory, checkpointer: Any = None, store: Any = None):
+def build_orchestrator(planner: Planner, specialist: SpecialistFactory, checkpointer: Any = None, store: Any = None,
+                       reviewer: Any = None):
+    """`reviewer` = app.agents.reviewer.build_reviewer(model), or None to skip review."""
     graphs: dict[str, Any] = {}
 
     def specialist_graph(name: str):
@@ -127,10 +145,23 @@ def build_orchestrator(planner: Planner, specialist: SpecialistFactory, checkpoi
                     "trace": [f"worker[{inp['agent']}] FAILED: {type(exc).__name__}"]}
         msgs = out.get("messages", [])
         tools = [m.name for m in msgs if isinstance(m, ToolMessage)]
+        answer, evidence = final_answer(out), collect_evidence(msgs)
+        trace = [f"worker[{inp['agent']}] {len(tools)} tool call(s), {time.perf_counter() - t0:.1f}s"]
+        review: dict = {}
+        if reviewer is not None and answer.strip():
+            t1 = time.perf_counter()
+            rv = reviewer.invoke({"task": inp["instruction"], "answer": answer, "evidence": evidence,
+                                  "revisions": 0, "log": []})
+            answer = rv.get("answer", answer)
+            notes = reviewer_notes(rv)
+            if notes:
+                answer = f"{answer}\n\n{notes}"
+            review = {"verdict": rv.get("verdict"), "revisions": rv.get("revisions", 0),
+                      "open_issues": len(rv.get("issues", [])) if rv.get("verdict") == "revise" else 0}
+            trace.append(f"review[{inp['agent']}] {' -> '.join(rv.get('log', []))} ({time.perf_counter() - t1:.1f}s)")
         return {
-            "results": [{**inp, "answer": final_answer(out), "ok": True, "tools": tools,
-                         "evidence": collect_evidence(msgs)}],
-            "trace": [f"worker[{inp['agent']}] {len(tools)} tool call(s), {time.perf_counter() - t0:.1f}s"],
+            "results": [{**inp, "answer": answer, "ok": True, "tools": tools, "evidence": evidence, "review": review}],
+            "trace": trace,
         }
 
     def fallback(state: OrchestratorState) -> dict:

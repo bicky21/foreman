@@ -3,7 +3,7 @@
 | Push | Contents | Status |
 |---|---|---|
 | 6.1–6.3, 6.5 | Supervisor planner, specialists as subgraphs, parallel execution with `Send`, `scripts/foreman.py` | ✅ |
-| 6.4 | Reviewer agent (reflection loop) | ⏳ |
+| 6.4 | Reviewer agent (reflection loop) | ✅ |
 
 ## The graph
 
@@ -57,3 +57,36 @@ flowchart LR
 | Sorting results by finish time | Output order changes run to run |
 | Unlimited parallelism on a rate-limited API | Every worker hits 429 at once |
 | Instructions that say "those" | The specialist has no idea what "those" are |
+
+## First live run (Groq) and what it showed
+
+`foreman.py "Audit exec_demo … and check if my laptop is healthy"`: 2 subtasks, both specialists in parallel (interleaved trace), answers merged in plan order. 126 s, almost all of it Groq rate-limit waits: two agents in parallel share one 8K tokens/minute budget.
+
+The follow-up "Which of the **security** issues is easiest to fix?" was **routed to the support agent**. The planner's history kept the *last* 3,000 chars of the conversation; in a 2-agent answer the security section comes first, so the planner only ever saw the support report. **Fix:** keep the *start of every agent section* (450 chars each), and drop whole oldest turns when over budget. There's a test that reproduces it, and it was checked to fail with the old code.
+
+The answers also contained errors no tool supported: `langgraph==1.2.3` (a third time), `swapoff -a` with RAM 68% and swap 52% used, `drop_caches` as a "fix" for swap pressure, "eno1 is down → bring it up" (it's an unplugged port), and `eval` rated medium.
+
+## 6.4 — The reviewer (reflection loop)
+
+```mermaid
+flowchart LR
+    S([START]) --> C[critique<br/>answer vs evidence<br/>structured Review]
+    C -->|approve, or budget spent| E([END])
+    C -->|revise| R[revise<br/>no tools, evidence only]
+    R --> C
+```
+
+Each worker now runs **specialist → reviewer**, so parallel answers are reviewed in parallel, each against **its own** agent's tool evidence.
+
+| Design choice | Why |
+|---|---|
+| A **separate** critic call with only the evidence as ground truth | The agent that wrote an answer already "believes" it; a different job catches what it missed |
+| Five checks: unsupported specifics, misattribution, unsafe advice, overclaims, wrong conclusions | Exactly the failure modes seen in Phases 4–6 live runs |
+| General knowledge is allowed ("eval runs arbitrary code") | Otherwise every explanation would be flagged |
+| Reviser has **no tools** and may only fix the listed issues | A revision can't restart the investigation or burn the token budget |
+| `revise → critique` edge: the revision is **checked again** | A fix can introduce new problems |
+| Max 1 revision; open issues are shown as **Reviewer notes** | Bounded cost, and nothing is silently hidden |
+| Reviewer failure → answer passes with "not independently checked" | The safety net failing must not block the answer |
+| `--no-review` | Saves 1–3 LLM calls per specialist when tokens are tight |
+
+**Limits:** the reviewer is an LLM too. It can miss problems and occasionally flag correct claims. It lowers the error rate; it doesn't prove correctness. The hard guarantees (permissions, the jail, the sandbox, approval, evidence-checked memory) stay in code.
