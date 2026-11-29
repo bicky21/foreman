@@ -37,13 +37,25 @@ TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".adoc", ".py", ".toml", ".yaml"
 MAX_FILES, MAX_FILE_BYTES = 3000, 1_000_000
 WINDOW, OVERLAP = 40, 10
 K1, B = 1.5, 0.75
-_TOKEN = re.compile(r"[a-z0-9_]+")
+# Words with inner apostrophes stay whole: "won't" must not become "won" + "t" (a live
+# query "who won the world cup" matched docs that said "won't").
+_TOKEN = re.compile(r"[a-z0-9_]+(?:['\u2019][a-z]+)*")
 _STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "i", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "do", "does", "can"])
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
 def tokenize(text: str) -> list[str]:
-    return [t for t in _TOKEN.findall(text.lower()) if t not in _STOP and len(t) > 1]
+    return [t for t in _TOKEN.findall(text.lower()) if t not in _STOP and len(t) > 1 and "'" not in t and "\u2019" not in t]
+
+
+def min_terms_to_match(n_terms: int) -> int:
+    """Keyword evidence threshold: 1 of 1-2 query terms, at least 2 of 3+.
+
+    BM25 gives a score to ANY chunk sharing one word with the query, so a 4-word question
+    "matched" a chunk on a single common word. Two shared terms is much stronger evidence;
+    single-term queries (an identifier like scan_secrets) still work.
+    """
+    return 1 if n_terms <= 2 else 2
 
 
 @dataclass(frozen=True)
@@ -100,17 +112,20 @@ class Bm25Index:
         self.idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
 
     def search(self, query: str, k: int) -> list[tuple[float, Chunk]]:
-        terms = tokenize(query)
+        terms = list(dict.fromkeys(tokenize(query)))  # unique, order kept
         if not terms or not self.chunks:
             return []
+        need = min_terms_to_match(len(terms))
         scored: list[tuple[float, int]] = []
         for i, tf in enumerate(self.tfs):
             s = 0.0
+            matched = 0
             for t in terms:
                 f = tf.get(t)
                 if f:
+                    matched += 1
                     s += self.idf[t] * f * (K1 + 1) / (f + K1 * (1 - B + B * self.lens[i] / (self.avg or 1)))
-            if s > 0:
+            if s > 0 and matched >= need:
                 scored.append((s, i))
         scored.sort(reverse=True)
         return [(round(s, 3), self.chunks[i]) for s, i in scored[:k]]

@@ -201,3 +201,11 @@ Two lessons:
 2. **Hubness.** All five noise probes landed on the same few short, generic chunks: short text sits near the "centre" and is a nearest neighbour of almost anything.
 
 That is why hybrid ranking matters: a chunk found by **both** BM25 and the vector search is far more trustworthy than a semantic-only hit near the cutoff. Production systems add a **reranker** (a cross-encoder that reads query + passage together) for the final ordering; that's a candidate for a later phase.
+
+### Keyword search has its own noise problem
+
+With the cutoff at 0.46, `--compare "who won the football world cup"` gave **no** semantic hits (correct), but BM25 still returned 2. Both matched on one word, `won`, because the tokenizer split the docs' "won't" into `won` + `t`. Fixes:
+- Contractions stay whole (`won't` is one token, and it's dropped like a stopword).
+- **Minimum term coverage:** a query with 3+ terms must share at least 2 of them with a chunk. One shared word out of four isn't evidence. Single-term queries (`scan_secrets`) still work.
+
+Both search methods need a "this is not a match" rule: a distance cutoff for vectors, term coverage for keywords.

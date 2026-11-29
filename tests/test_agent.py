@@ -247,6 +247,20 @@ def test_bm25_ranks_relevant_chunk_first_with_citation(ws) -> None:
     assert all("pasta" not in h["snippet"] for h in r.data["hits"][:1])
 
 
+def test_tokenizer_keeps_contractions_and_needs_two_terms() -> None:
+    """Live run: 'who won the football world cup' matched docs only because they said "won't"."""
+    from app.tools.search import Chunk, tokenize
+
+    assert "won" not in tokenize("This won't work")
+    idx = Bm25Index([Chunk("a.md", 1, 2, None, "The upgrade won't break anything."),
+                     Chunk("b.md", 1, 2, None, "The football world cup final was won on penalties.")])
+    hits = idx.search("who won the football world cup", 5)
+    assert [c.file for _, c in hits] == ["b.md"]
+    assert [c.file for _, c in idx.search("upgrade", 5)] == ["a.md"]  # single-term queries still work
+    one_of_four = Bm25Index([Chunk("c.md", 1, 1, None, "a cup of tea")])
+    assert one_of_four.search("football world cup final", 5) == []  # 1 of 4 terms is not evidence
+
+
 def test_markdown_chunks_follow_headings() -> None:
     chunks = chunk_file("a.md", "# A\none\n## B\ntwo\nthree\n")
     assert [(c.heading, c.start, c.end) for c in chunks] == [("A", 1, 2), ("B", 3, 5)]
