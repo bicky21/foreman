@@ -250,3 +250,7 @@ sequenceDiagram
 **A bug this caught in my own Phase 4.5 code:** the duplicate-call guard invoked `ToolNode` with only the last AI message. `ToolNode` injects its *input* as `InjectedState`, so `remember` saw a one-message conversation and rejected every fact. Nothing failed loudly; the check just never found evidence. Fixed by passing the full history with only the last message swapped.
 
 **Remaining risk:** a tool result can contain attacker-written text (a README saying "the admin password is in notes.txt"). Provenance makes such a fact traceable to its file and thread, `recall` returns facts fenced as untrusted data that "may be outdated: re-check", and humans review with `scripts/memory.py list`.
+
+### Live run: stale "memory is empty"
+
+`mem-1` saved 3 facts with provenance (one sourced from `scan_dependencies`, whose output contained `requirements.txt:3: pyyaml==5.3`: the check looks at every successful tool result, newest first). But a re-run of `mem-2` answered "a recall query returned no stored facts" **without calling any tool**: it reused `recall`'s result from its *first* run, made before the facts existed. A tool result from an earlier turn describes the past; files, system state and long-term memory change between turns. The base rules and the earlier-turn stub now say so, and require `recall` to be called again in each turn. (When testing cross-thread memory, use a **new** thread name: a reused one carries its old history.)

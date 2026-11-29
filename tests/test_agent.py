@@ -97,6 +97,7 @@ def test_agent_calls_tools_then_answers(rt) -> None:
     first_prompt = model.seen[0]
     assert isinstance(first_prompt[0], SystemMessage) and "untrusted" in first_prompt[0].content
     assert "earlier answers in this conversation are NOT evidence" in first_prompt[0].content
+    assert "always for recall" in first_prompt[0].content  # live bug: reused a stale "memory is empty"
 
 
 def test_agent_parallel_tool_calls_in_one_turn(rt) -> None:
@@ -173,7 +174,7 @@ def test_tool_results_from_earlier_turns_are_stubbed() -> None:
     msgs = [HumanMessage("review it"), *_round("scan", 4353), AIMessage(content="Findings: A, B, C"),
             HumanMessage("which is easiest?"), *_round("now", 2000)]
     view = compact_history(msgs, budget_chars=12_000)
-    assert len(view[2].content) < 600 and "earlier turn" in view[2].content  # turn 1 result: stub
+    assert len(view[2].content) < 600 and "EARLIER turn and possibly outdated" in view[2].content  # stub
     assert view[3].content == "Findings: A, B, C"  # the answer that carries the findings is kept
     assert len(view[6].content) == 2000  # current turn: whole
 

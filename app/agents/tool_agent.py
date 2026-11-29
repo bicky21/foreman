@@ -67,6 +67,8 @@ Rules you must follow:
    model or contain mistakes. Only tool results are evidence. Before restating a version, CVE, file content or
    "this is safe/compatible" claim from an earlier answer, check that a tool result supports it; if none does,
    say it is unverified. Never claim an upgrade has no risk: major version changes can break code.
+   Tool results from EARLIER turns describe the past: files, system state and long-term memory change between
+   turns. For any question about the current state (and always for recall), call the tool again in this turn.
 8. Long-term memory (if you have recall/remember): call recall early for facts from earlier conversations, and
    re-check any fact you rely on. Save only durable, useful facts with remember, quoting the exact tool output
    as evidence. Never save guesses or your own conclusions.
@@ -159,8 +161,8 @@ def compact_history(messages: list[BaseMessage], budget_chars: int = DEFAULT_CON
         if not isinstance(m, ToolMessage):
             continue
         if i < turn_start:
-            out[i] = _shrink(m, PRIOR_TURN_TOOL_CHARS, "omitted: result from an earlier turn; its findings are "
-                             "in the answer that followed. Re-run the tool if you need the raw data")
+            out[i] = _shrink(m, PRIOR_TURN_TOOL_CHARS, "omitted: result from an EARLIER turn and possibly outdated "
+                             "(files, system state and memory change). Re-run the tool for current facts")
             continue
         m = _shrink(m, MAX_ONE_RESULT_CHARS, "omitted: result too long for one prompt")
         size = len(_text(m))
