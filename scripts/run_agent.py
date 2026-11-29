@@ -92,9 +92,12 @@ def main() -> int:
             # checkpoints on a branch; the original history stays intact (it's a fork, not an undo).
             config["configurable"]["checkpoint_id"] = args.checkpoint
         prior = graph.get_state(config)
-        if args.checkpoint and not prior.values:
+        if args.checkpoint and prior.created_at is None:
             print(f"No checkpoint {args.checkpoint!r} in thread {thread_id!r} (see: scripts/threads.py history {thread_id})")
             return 1
+        if args.checkpoint and not prior.values.get("messages"):
+            print("Note: this checkpoint is the EMPTY start of the thread: the agent will see no earlier turns, "
+                  "so words like 'those' or 'it' have nothing to refer to.")
         if args.resume:
             if not prior.next:
                 print(f"Thread {thread_id!r} has nothing to resume (last run finished).")

@@ -189,3 +189,24 @@ def test_database_is_private_and_holds_no_raw_secrets(rt, db) -> None:
 def test_thread_id_validation(bad) -> None:
     with pytest.raises(ThreadIdError):
         thread_config(bad)
+
+
+def test_active_branch_after_fork(rt, db) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("threads_cli", Path(__file__).parent.parent / "scripts" / "threads.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    with open_checkpointer(db) as saver:
+        g, _ = agent(rt, saver, [AIMessage(content=f"a{i}") for i in range(3)])
+        g.invoke({"messages": [HumanMessage("one")]}, thread_config("t"))
+        g.invoke({"messages": [HumanMessage("two")]}, thread_config("t"))
+        rows = list(g.get_state_history(thread_config("t")))
+        pre_two = next(r for r in rows if r.metadata["source"] == "input" and r.values.get("messages"))
+        abandoned = {r.config["configurable"]["checkpoint_id"] for r in rows if r.metadata["step"] > pre_two.metadata["step"]}
+        g.invoke({"messages": [HumanMessage("two, redone")]},
+                 {"configurable": {"thread_id": "t", "checkpoint_id": pre_two.config["configurable"]["checkpoint_id"]}})
+        active = cli.active_branch(list(g.get_state_history(thread_config("t"))))
+    assert pre_two.config["configurable"]["checkpoint_id"] in active
+    assert not active & abandoned  # the old turn-two checkpoints are on the other branch

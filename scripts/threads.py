@@ -73,14 +73,37 @@ def cmd_show(saver, thread_id: str) -> None:
             print(f"  tool  <- {m.name}: {len(str(m.content))} chars")
 
 
-def cmd_history(saver, thread_id: str) -> None:
+def active_branch(rows) -> set[str]:
+    """Checkpoint ids on the ACTIVE branch: walk parent links back from the latest checkpoint.
+
+    Forking creates a branch; get_state_history returns checkpoints of every branch. The
+    branch you continue (and `show` displays) is the one holding the most recent checkpoint.
+    """
+    by_id = {r.config["configurable"]["checkpoint_id"]: r for r in rows}
+    active: set[str] = set()
+    cur = rows[0] if rows else None
+    while cur is not None:
+        cid = cur.config["configurable"]["checkpoint_id"]
+        active.add(cid)
+        parent = (cur.parent_config or {}).get("configurable", {}).get("checkpoint_id")
+        cur = by_id.get(parent) if parent else None
+    return active
+
+
+def cmd_history(saver, thread_id: str, show_all: bool = False) -> None:
     g = reader_graph(saver)
     rows = list(g.get_state_history(thread_config(thread_id)))
     if not rows:
         print(f"No thread {thread_id!r}.")
         return
-    print(f"{'CHECKPOINT ID':<38} {'STEP':>4} {'SOURCE':<7} {'MSGS':>4}  NEXT          LAST MESSAGE")
+    active = active_branch(rows)
+    hidden = 0
+    print(f"  {'CHECKPOINT ID':<38} {'STEP':>4} {'SOURCE':<7} {'MSGS':>4}  NEXT          LAST MESSAGE")
     for st in rows:  # newest first
+        on_branch = st.config["configurable"]["checkpoint_id"] in active
+        if not on_branch and not show_all:
+            hidden += 1
+            continue
         md = st.metadata or {}
         msgs = st.values.get("messages", [])
         last = msgs[-1] if msgs else None
@@ -91,16 +114,21 @@ def cmd_history(saver, thread_id: str) -> None:
             desc = ("calls " + ", ".join(c["name"] for c in last.tool_calls)) if last.tool_calls else "answer: " + short(last.content, 45)
         elif isinstance(last, ToolMessage):
             desc = f"result of {last.name}"
-        print(f"{st.config['configurable']['checkpoint_id']:<38} {md.get('step', '?'):>4} {md.get('source', '?'):<7} "
+        mark = "*" if on_branch else " "
+        print(f"{mark} {st.config['configurable']['checkpoint_id']:<38} {md.get('step', '?'):>4} {md.get('source', '?'):<7} "
               f"{len(msgs):>4}  {','.join(st.next) or '-':<13} {desc}")
-    print("\nFork from any row: run_agent.py <agent> \"new instruction\" --thread "
-          f"{thread_id} --checkpoint <CHECKPOINT ID>")
+    print("\n* = active branch (what the next run continues and `show` displays).")
+    if hidden:
+        print(f"{hidden} checkpoint(s) on other branches hidden: add --all to see them.")
+    print("Rows with SOURCE=input and NEXT=__start__ are the moments just before a user message: fork from one "
+          f"to redo that turn.\n  run_agent.py <agent> \"new instruction\" --thread {thread_id} --checkpoint <ID>")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["list", "show", "history", "delete"])
     ap.add_argument("thread", nargs="?")
+    ap.add_argument("--all", action="store_true", help="history: include checkpoints on other branches")
     args = ap.parse_args()
     if args.command != "list" and not args.thread:
         ap.error(f"{args.command} needs a thread id")
@@ -116,7 +144,7 @@ def main() -> int:
             elif args.command == "show":
                 cmd_show(saver, args.thread)
             elif args.command == "history":
-                cmd_history(saver, args.thread)
+                cmd_history(saver, args.thread, args.all)
             elif args.command == "delete":
                 thread_config(args.thread)  # validate
                 if input(f"Delete thread {args.thread!r} and all its checkpoints? [y/N] ").strip().lower() == "y":
