@@ -4,7 +4,7 @@
 |---|---|---|
 | 5.1–5.4 | SQLite checkpointer, threads, resume after crash, summarisation, time travel | ✅ |
 | 5.5 | Hybrid vector + BM25 search (Ollama embeddings, sqlite-vec, RRF) | ✅ |
-| 5.6 | Long-term memory store with provenance | ⏳ |
+| 5.6 | Long-term memory store with provenance | ✅ |
 
 ## Why persistence exists
 
@@ -209,3 +209,44 @@ With the cutoff at 0.46, `--compare "who won the football world cup"` gave **no*
 - **Minimum term coverage:** a query with 3+ terms must share at least 2 of them with a chunk. One shared word out of four isn't evidence. Single-term queries (`scan_secrets`) still work.
 
 Both search methods need a "this is not a match" rule: a distance cutoff for vectors, term coverage for keywords.
+
+## 5.6 — Long-term memory with provenance
+
+| | Checkpointer (5.1) | Store (5.6) |
+|---|---|---|
+| Holds | The full state of **one thread** | Small items shared **across threads** |
+| Keyed by | `thread_id` | namespace `("facts", user_id)` + key |
+| Lifetime | One conversation | Until a human deletes it |
+| LangGraph API | `compile(checkpointer=...)` | `compile(store=...)` + `InjectedStore()` |
+| File | `data/foreman.db` | `data/memory.db` |
+
+```mermaid
+sequenceDiagram
+    participant M as model
+    participant T as ToolNode
+    participant R as remember()
+    participant S as SqliteStore
+    M->>T: remember(fact, evidence)
+    T->>R: + InjectedState (whole conversation), InjectedStore, config (thread id)
+    R->>R: evidence verbatim in a status="ok" ToolMessage? no secrets? size ok?
+    alt proven
+        R->>S: put(("facts", user), key, {fact, evidence, source_tool, source_call_id, thread_id, role, saved_at})
+        R-->>M: saved
+    else not proven
+        R-->>M: rejected: evidence_not_found (audited)
+    end
+```
+
+**Injection is the security mechanism.** `state`, `store` and `config` are filled in by `ToolNode` and are **not in the schema the model sees** (`remember` exposes only `fact` and `evidence`; tested). The model can't pass a fake conversation, a different user's store or another thread id.
+
+**Rules for `remember`:**
+- The evidence (12–400 chars) must appear verbatim in a **successful** tool result of this conversation (whitespace, JSON escaping and `12|` line gutters are normalised).
+- Text that only ever appeared in an **AI answer** can't be saved: the `langgraph==1.2.3` poisoning case is now a test.
+- Error and denial results prove nothing.
+- No credentials in facts or evidence; at most 500 facts per user; the same fact again updates instead of duplicating.
+- Every attempt is audited, including rejections.
+- Agents can `remember` and `recall` but **not delete**: `scripts/memory.py` is the human's review-and-delete tool.
+
+**A bug this caught in my own Phase 4.5 code:** the duplicate-call guard invoked `ToolNode` with only the last AI message. `ToolNode` injects its *input* as `InjectedState`, so `remember` saw a one-message conversation and rejected every fact. Nothing failed loudly; the check just never found evidence. Fixed by passing the full history with only the last message swapped.
+
+**Remaining risk:** a tool result can contain attacker-written text (a README saying "the admin password is in notes.txt"). Provenance makes such a fact traceable to its file and thread, `recall` returns facts fenced as untrusted data that "may be outdated: re-check", and humans review with `scripts/memory.py list`.

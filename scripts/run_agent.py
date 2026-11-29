@@ -32,6 +32,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa
 from app.agents.specialists import SPECIALISTS, build_specialist  # noqa: E402
 from app.agents.tool_agent import final_answer  # noqa: E402
 from app.memory.checkpoint import ThreadIdError, open_checkpointer, thread_config, validate_thread_id  # noqa: E402
+from app.memory.longterm import open_store  # noqa: E402
 from app.config import load_settings  # noqa: E402
 from app.security.redaction import redact_obj, redact_text  # noqa: E402
 from app.services.llm import LLMConfigError, get_agent_model, get_chat_model  # noqa: E402
@@ -78,11 +79,11 @@ def main() -> int:
     print(f"agent={args.agent}  provider={s.llm_provider}  model={s.llm_model}  "
           f"fallback={s.llm_fallback_model or 'none'}  workspace={s.workspace_dir}")
     runtime = build_default_runtime()
-    with open_checkpointer(s.data_dir / "foreman.db") as saver:
+    with open_checkpointer(s.data_dir / "foreman.db") as saver, open_store(s.data_dir / "memory.db") as store:
         try:
             graph = build_specialist(args.agent, runtime, model_factory=lambda tools: get_agent_model(tools, s),
                                      approver=ask_human, thread_id=thread_id, checkpointer=saver,
-                                     summarizer=get_chat_model(s))
+                                     summarizer=get_chat_model(s), store=store)
         except LLMConfigError as exc:
             print(f"Config error: {exc}")
             return 1

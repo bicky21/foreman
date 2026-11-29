@@ -13,6 +13,7 @@ from typing import Any
 from langchain_core.runnables import Runnable
 
 from app.agents.tool_agent import build_tool_agent
+from app.memory.longterm import make_memory_tools
 from app.tools.base import ToolCallRequest, ToolContext
 from app.tools.runtime import ToolRuntime
 
@@ -74,12 +75,15 @@ def build_specialist(
     user_id: str = "local",
     checkpointer: Any = None,
     summarizer: Runnable[Any, Any] | None = None,
+    store: Any = None,
 ):
     if name not in SPECIALISTS:
         raise ValueError(f"unknown agent {name!r}; choose from {', '.join(SPECIALISTS)}")
     spec = SPECIALISTS[name]
     ctx = ToolContext(role=spec.role, thread_id=thread_id, user_id=user_id, approver=approver)
+    memory = make_memory_tools(spec.role, user_id, runtime.policy, runtime.audit) if store is not None else []
     return build_tool_agent(
         None, runtime, ctx, spec.prompt, spec.max_steps,  # type: ignore[arg-type]
         model_factory=model_factory, checkpointer=checkpointer, summarizer=summarizer,
+        store=store, extra_tools=memory,
     )

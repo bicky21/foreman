@@ -67,7 +67,10 @@ Rules you must follow:
    model or contain mistakes. Only tool results are evidence. Before restating a version, CVE, file content or
    "this is safe/compatible" claim from an earlier answer, check that a tool result supports it; if none does,
    say it is unverified. Never claim an upgrade has no risk: major version changes can break code.
-8. When you have enough information, stop calling tools and give the final answer: findings first,
+8. Long-term memory (if you have recall/remember): call recall early for facts from earlier conversations, and
+   re-check any fact you rely on. Save only durable, useful facts with remember, quoting the exact tool output
+   as evidence. Never save guesses or your own conclusions.
+9. When you have enough information, stop calling tools and give the final answer: findings first,
    most important first, then concrete next steps. Be concise."""
 
 FINAL_ANSWER_PROMPT = (
@@ -196,6 +199,8 @@ def build_tool_agent(
     checkpointer: Any = None,
     summarizer: Runnable[Any, Any] | None = None,
     summarize_after_chars: int = SUMMARIZE_AFTER_CHARS,
+    store: Any = None,
+    extra_tools: list[Any] | None = None,
 ):
     """Compile a ReAct agent for one role.
 
@@ -204,8 +209,10 @@ def build_tool_agent(
     `checkpointer` makes threads durable; `summarizer` (a chat model WITHOUT tools)
     folds old turns into notes when a thread gets long.
     """
-    tools = runtime.as_langchain_tools(ctx)  # what the model is offered: its role's tools only
-    executor = ToolNode(runtime.as_langchain_tools(ctx, only_permitted=False))  # so denials get audited
+    # extra_tools (e.g. memory) need graph state/store injected by ToolNode, so they run beside the runtime.
+    extra = list(extra_tools or [])
+    tools = [*runtime.as_langchain_tools(ctx), *extra]  # what the model is offered: its role's tools only
+    executor = ToolNode([*runtime.as_langchain_tools(ctx, only_permitted=False), *extra])  # denials get audited
     if model_factory is not None:
         model = model_factory(tools)
     system = SystemMessage(f"{system_prompt.strip()}\n\n{BASE_RULES}")
@@ -272,7 +279,11 @@ def build_tool_agent(
                 fresh.append(c)
         if fresh:
             subset = AIMessage(content=last.content, tool_calls=fresh, id=last.id)
-            for m in executor.invoke({"messages": [subset]}, config)["messages"]:
+            # Pass the FULL history (last message swapped for the subset): ToolNode injects its input as
+            # InjectedState, and remember() must see earlier tool results to verify evidence. Passing only
+            # [subset] gave tools a one-message "conversation" and every fact was rejected.
+            view = {**state, "messages": [*state["messages"][:-1], subset]}
+            for m in executor.invoke(view, config)["messages"]:
                 replies[m.tool_call_id] = m
         return {"messages": [replies[c["id"]] for c in last.tool_calls]}  # keep the model's call order
 
@@ -309,7 +320,7 @@ def build_tool_agent(
     g.add_conditional_edges("agent", route, {"tools": "tools", "limit": "limit", END: END})
     g.add_edge("tools", "agent")
     g.add_edge("limit", END)
-    return g.compile(checkpointer=checkpointer)
+    return g.compile(checkpointer=checkpointer, store=store)
 
 
 def final_answer(state: AgentState) -> str:

@@ -42,10 +42,10 @@ def _p(*tools: str, auto: Risk = Risk.READ_ONLY) -> RolePolicy:
 # Tool names grow as phases add tools; unknown names in a policy are harmless.
 DEFAULT_POLICY = ToolPolicy(
     roles={
-        "research_agent": _p("list_files", "read_file", "search_docs"),
-        "coding_agent": _p("list_files", "read_file", "run_python", "lint_python", "search_docs"),
-        "security_agent": _p("list_files", "read_file", "scan_secrets", "scan_dependencies", "lint_python", "search_docs"),
-        "support_agent": _p("list_files", "read_file", "system_diagnostics", "system_logs", "search_docs"),
+        "research_agent": _p("list_files", "read_file", "search_docs", "recall", "remember"),
+        "coding_agent": _p("list_files", "read_file", "run_python", "lint_python", "search_docs", "recall", "remember"),
+        "security_agent": _p("list_files", "read_file", "scan_secrets", "scan_dependencies", "lint_python", "search_docs", "recall", "remember"),
+        "support_agent": _p("list_files", "read_file", "system_diagnostics", "system_logs", "search_docs", "recall", "remember"),
         # Humans with the admin role (Phase 9) may call anything, still with approval for risky tools.
         "admin": _p("*"),
     }
