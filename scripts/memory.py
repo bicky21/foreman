@@ -28,7 +28,8 @@ def show(items) -> None:
         v = it.value
         print(f"\n[{it.key}] {v['fact']}")
         print(f"   evidence: {textwrap.shorten(v['evidence'], 160)}")
-        print(f"   source:   {v['source_tool']} in thread {v.get('thread_id')} by {v.get('role')} at {v.get('saved_at')}")
+        ref = f" ({v['source_ref']})" if v.get("source_ref") else ""
+        print(f"   source:   {v['source_tool']}{ref} in thread {v.get('thread_id')} by {v.get('role')} at {v.get('saved_at')}")
 
 
 def main() -> int:

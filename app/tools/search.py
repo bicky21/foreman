@@ -44,8 +44,16 @@ _STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "by", "for", "from
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
+def _stem(t: str) -> str:
+    """Minimal plural folding so "versions" matches "version" (applied to index and query alike)."""
+    if len(t) > 4 and t.endswith("s") and not t.endswith(("ss", "us", "is")):
+        return t[:-1]
+    return t
+
+
 def tokenize(text: str) -> list[str]:
-    return [t for t in _TOKEN.findall(text.lower()) if t not in _STOP and len(t) > 1 and "'" not in t and "\u2019" not in t]
+    return [_stem(t) for t in _TOKEN.findall(text.lower())
+            if t not in _STOP and len(t) > 1 and "'" not in t and "\u2019" not in t]
 
 
 def min_terms_to_match(n_terms: int) -> int:
@@ -111,11 +119,11 @@ class Bm25Index:
         n = len(chunks)
         self.idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
 
-    def search(self, query: str, k: int) -> list[tuple[float, Chunk]]:
+    def search(self, query: str, k: int, min_match: int | None = None) -> list[tuple[float, Chunk]]:
         terms = list(dict.fromkeys(tokenize(query)))  # unique, order kept
         if not terms or not self.chunks:
             return []
-        need = min_terms_to_match(len(terms))
+        need = min_terms_to_match(len(terms)) if min_match is None else min_match
         scored: list[tuple[float, int]] = []
         for i, tf in enumerate(self.tfs):
             s = 0.0

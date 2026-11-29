@@ -168,3 +168,31 @@ def test_specialist_gets_memory_tools_only_with_a_store(rt, stores) -> None:
     assert {"remember", "recall"} <= set(model.bound)
     build_specialist("research", rt, model_factory=lambda tools: model.bind_tools(tools))
     assert "remember" not in model.bound
+
+
+def test_recall_finds_facts_by_project_name_and_plurals(rt, stores) -> None:
+    """Live bug: recall('exec_demo pinned versions') returned [] while 3 matching facts existed."""
+    run(rt, stores, [
+        AIMessage(content="", tool_calls=[READ]),
+        AIMessage(content="", tool_calls=[call("remember", {"fact": "jinja2 pinned version 2.10", "evidence": "jinja2==2.10"}, "m")]),
+        AIMessage(content="ok"),
+    ], thread="mem-1")
+    [item] = stores[1].search(namespace("local"))
+    assert item.value["source_ref"] == "exec_demo/requirements.txt"
+    for query in ("exec_demo pinned versions", "exec_demo"):
+        out, _ = run(rt, stores, [AIMessage(content="", tool_calls=[call("recall", {"query": query}, "q")]),
+                                  AIMessage(content="ok")], thread=f"t-{len(query)}")
+        res = tool_results(out, "recall")[0]
+        assert "jinja2 pinned version 2.10" in res and '"note"' not in res, query
+
+
+def test_recall_falls_back_to_recent_facts_with_a_note(rt, stores) -> None:
+    run(rt, stores, [
+        AIMessage(content="", tool_calls=[READ]),
+        AIMessage(content="", tool_calls=[call("remember", {"fact": "jinja2 pinned version 2.10", "evidence": "jinja2==2.10"}, "m")]),
+        AIMessage(content="ok"),
+    ])
+    out, _ = run(rt, stores, [AIMessage(content="", tool_calls=[call("recall", {"query": "kubernetes cluster"}, "q")]),
+                              AIMessage(content="ok")], thread="other")
+    res = tool_results(out, "recall")[0]
+    assert "jinja2 pinned version 2.10" in res and "most recent facts" in res  # never "empty" when facts exist

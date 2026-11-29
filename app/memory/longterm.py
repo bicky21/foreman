@@ -100,9 +100,24 @@ def find_evidence(state: dict, evidence: str) -> ToolMessage | None:
     return None
 
 
+def source_ref(state: dict, tool_call_id: str) -> str | None:
+    """What the source tool looked at (e.g. exec_demo/requirements.txt), from the call's own arguments."""
+    for m in state.get("messages", []):
+        for c in getattr(m, "tool_calls", None) or []:
+            if c.get("id") == tool_call_id:
+                args = c.get("args") or {}
+                ref = args.get("path") or args.get("query")
+                return str(ref)[:200] if ref else None
+    return None
+
+
 def _fence(status: str, payload: dict[str, Any]) -> str:
     body = json.dumps({"status": status, **payload}, ensure_ascii=False)
     return f'<tool_output tool="memory" status="{status}" untrusted="true">\n{body}\n</tool_output>'
+
+
+def _search_text(v: dict) -> str:
+    return " ".join(str(x) for x in (v.get("fact"), v.get("evidence"), v.get("source_ref"), v.get("source_tool")) if x)
 
 
 def make_memory_tools(role: str, user_id: str, policy: ToolPolicy, audit: AuditSink) -> list[BaseTool]:
@@ -151,6 +166,7 @@ def make_memory_tools(role: str, user_id: str, policy: ToolPolicy, audit: AuditS
             "fact": redact_text(fact),
             "evidence": redact_text(evidence),
             "source_tool": source.name,
+            "source_ref": source_ref(state, source.tool_call_id),  # searchable: "exec_demo/requirements.txt"
             "source_call_id": source.tool_call_id,
             "thread_id": (config.get("configurable") or {}).get("thread_id"),
             "role": role,
@@ -172,16 +188,27 @@ def make_memory_tools(role: str, user_id: str, policy: ToolPolicy, audit: AuditS
         decision. An empty query returns the most recent facts."""
         limit = max(1, min(int(limit), 10))
         items = store.search(namespace(user_id), limit=MAX_FACTS_PER_USER)
+        recent = sorted(items, key=lambda it: it.value.get("saved_at", ""), reverse=True)
+        note = None
+        chosen = []
         if query.strip() and items:
-            idx = Bm25Index([Chunk(it.key, 0, 0, None, f"{it.value['fact']} {it.value['evidence']}") for it in items])
-            order = [c.file for _, c in idx.search(query, limit)]
+            # One shared word is enough here: facts are short and few, missing one costs more than an
+            # extra one (the agent re-checks). A live run with the 2-of-3 document rule found NOTHING
+            # for "exec_demo pinned versions" although 3 matching facts existed.
+            idx = Bm25Index([Chunk(it.key, 0, 0, None, _search_text(it.value)) for it in items])
             by_key = {it.key: it for it in items}
-            chosen = [by_key[k] for k in order]
-        else:
-            chosen = sorted(items, key=lambda it: it.value.get("saved_at", ""), reverse=True)[:limit]
+            chosen = [by_key[c.file] for _, c in idx.search(query, limit, min_match=1)]
+            if not chosen:
+                note = "no fact shares a word with the query; these are the most recent facts instead"
+        if not chosen:
+            chosen = recent[:limit]
         facts = [{"fact": it.value["fact"], "evidence": it.value["evidence"], "source_tool": it.value["source_tool"],
-                  "thread_id": it.value.get("thread_id"), "saved_at": it.value.get("saved_at")} for it in chosen]
+                  "source_ref": it.value.get("source_ref"), "thread_id": it.value.get("thread_id"),
+                  "saved_at": it.value.get("saved_at")} for it in chosen]
         log("recall", "ok", config, {"query": query, "limit": limit})
-        return _fence("ok", {"query": query, "facts": facts, "total_facts": len(items)})
+        payload: dict[str, Any] = {"query": query, "facts": facts, "total_facts": len(items)}
+        if note:
+            payload["note"] = note
+        return _fence("ok", payload)
 
     return [t for t in (remember, recall) if policy.allows(role, t.name)]

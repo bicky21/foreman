@@ -254,3 +254,14 @@ sequenceDiagram
 ### Live run: stale "memory is empty"
 
 `mem-1` saved 3 facts with provenance (one sourced from `scan_dependencies`, whose output contained `requirements.txt:3: pyyaml==5.3`: the check looks at every successful tool result, newest first). But a re-run of `mem-2` answered "a recall query returned no stored facts" **without calling any tool**: it reused `recall`'s result from its *first* run, made before the facts existed. A tool result from an earlier turn describes the past; files, system state and long-term memory change between turns. The base rules and the earlier-turn stub now say so, and require `recall` to be called again in each turn. (When testing cross-thread memory, use a **new** thread name: a reused one carries its old history.)
+
+### Live run: recall found nothing although 3 facts existed
+
+With re-recall enforced, both runs called `recall`, and both got `facts: []` with `total_facts: 3`. (The agent reported this honestly.) Causes:
+1. The **2-of-3 term rule** added for document search (to stop one-word noise) also applied to memory: "exec_demo pinned **versions**" shared only "pinned" with "jinja2 pinned **version** 2.10".
+2. **No plural folding**: "versions" ≠ "version".
+3. Facts didn't record **what** the source tool looked at, so "exec_demo" matched nothing.
+
+Fixes: `recall` needs 1 shared term (facts are short and few; missing one costs more than an extra one, and the agent re-checks); minimal plural folding for all keyword search; each fact stores `source_ref` (the source call's `path`, e.g. `exec_demo/requirements.txt`) and it's searchable; when nothing matches but facts exist, `recall` returns the most recent ones with a note, never a silent empty list.
+
+Lesson: a precision rule that's right for one corpus (long documents) can be wrong for another (short facts). Tune retrieval per corpus.
