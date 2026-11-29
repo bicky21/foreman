@@ -62,8 +62,12 @@ Rules you must follow:
 4. If a tool returns an error_code, read it and adjust (e.g. list_files before guessing a path).
 5. Cite evidence as file:line (or the tool name for live data) for every finding. When you quote code
    or text, copy it exactly from a tool result. If you have not seen it in a tool result, do not quote it.
-6. Never repeat a tool call you already made with the same arguments: its result is already above.
-7. When you have enough information, stop calling tools and give the final answer: findings first,
+6. Never repeat a tool call you already made with the same arguments in this turn: its result is already above.
+7. Your own earlier answers in this conversation are NOT evidence: they may have come from a weaker fallback
+   model or contain mistakes. Only tool results are evidence. Before restating a version, CVE, file content or
+   "this is safe/compatible" claim from an earlier answer, check that a tool result supports it; if none does,
+   say it is unverified. Never claim an upgrade has no risk: major version changes can break code.
+8. When you have enough information, stop calling tools and give the final answer: findings first,
    most important first, then concrete next steps. Be concise."""
 
 FINAL_ANSWER_PROMPT = (

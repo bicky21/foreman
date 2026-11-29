@@ -96,6 +96,7 @@ def test_agent_calls_tools_then_answers(rt) -> None:
     assert out["steps"] == 2 and "Docker kill" in final_answer(out)
     first_prompt = model.seen[0]
     assert isinstance(first_prompt[0], SystemMessage) and "untrusted" in first_prompt[0].content
+    assert "earlier answers in this conversation are NOT evidence" in first_prompt[0].content
 
 
 def test_agent_parallel_tool_calls_in_one_turn(rt) -> None:

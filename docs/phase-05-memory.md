@@ -102,3 +102,12 @@ Turn 2 of `review-1` proved memory works: **zero tool calls**; it answered from 
 3. The weaker model also made claims the stronger one hadn't: "upgrading jinja2 2.10 → 3.1.6 has no runtime behaviour change" (false: it's a major version with breaking changes) and an invented `langgraph==1.2.3`.
 
 Fixes: the fallback gets its own `FOREMAN_FALLBACK_NUM_CTX=16384` and a longer timeout; the cloud SDK retries up to `FOREMAN_LLM_MAX_RETRIES=4` times (honouring `Retry-After`) before falling back. **A fallback is for outages, not for a 30-second rate limit**: waiting briefly for the strong model usually beats getting an answer from a weak one. And a fallback model must be checked against the *real* prompts it will receive, not just "does it respond".
+
+## Memory poisoning
+
+Turn 3 of `review-1` (Groq again, 1.7 s, no tools) repeated two false claims from the turn-2 *fallback* answer, now with more confidence: an unverified `langgraph==1.2.3` pin and "no risk of breaking existing logic" for a jinja2 2.x → 3.x major upgrade ("guaranteed"). Once a wrong statement is saved in a thread, later turns read it as established context: the strong model trusted "its own" earlier answer, which a weaker model had written.
+
+Defences:
+1. **Rule in the base prompt:** earlier answers are not evidence; only tool results are. Restated versions, CVEs and "safe/compatible" claims need a supporting tool result or must be marked unverified.
+2. **Time travel to remove the bad turn:** fork from the checkpoint *before* it (`threads.py history`, then `--checkpoint <id>`). The poisoned branch is no longer in the active history.
+3. Planned: a reviewer step (Phase 6) and long-term memory that stores only facts with provenance (5.6).
