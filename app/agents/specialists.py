@@ -70,9 +70,14 @@ def build_specialist(
     approver: Callable[[ToolCallRequest], bool] | None = None,
     thread_id: str = "default",
     user_id: str = "local",
+    checkpointer: Any = None,
+    summarizer: Runnable[Any, Any] | None = None,
 ):
     if name not in SPECIALISTS:
         raise ValueError(f"unknown agent {name!r}; choose from {', '.join(SPECIALISTS)}")
     spec = SPECIALISTS[name]
     ctx = ToolContext(role=spec.role, thread_id=thread_id, user_id=user_id, approver=approver)
-    return build_tool_agent(None, runtime, ctx, spec.prompt, spec.max_steps, model_factory=model_factory)  # type: ignore[arg-type]
+    return build_tool_agent(
+        None, runtime, ctx, spec.prompt, spec.max_steps,  # type: ignore[arg-type]
+        model_factory=model_factory, checkpointer=checkpointer, summarizer=summarizer,
+    )

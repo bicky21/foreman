@@ -16,3 +16,6 @@ ruff>=0.14,<1           # lint_python: bug and pattern checks
 bandit>=1.8,<2          # lint_python: security checks
 langchain-groq>=1.1,<2  # free cloud LLM (console.groq.com), used by the agent loop
 psutil>=7,<8            # system_diagnostics: cross-platform CPU/memory/disk/network metrics
+
+# Phase 5 - memory
+langgraph-checkpoint-sqlite>=3.1,<4   # official SQLite checkpointer (also bundles sqlite-vec for 5.5)
