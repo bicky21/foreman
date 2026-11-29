@@ -111,3 +111,14 @@ Defences:
 1. **Rule in the base prompt:** earlier answers are not evidence; only tool results are. Restated versions, CVEs and "safe/compatible" claims need a supporting tool result or must be marked unverified.
 2. **Time travel to remove the bad turn:** fork from the checkpoint *before* it (`threads.py history`, then `--checkpoint <id>`). The poisoned branch is no longer in the active history.
 3. Planned: a reviewer step (Phase 6) and long-term memory that stores only facts with provenance (5.6).
+
+## A request too big to ever succeed, and a fallback that hid it
+
+Continuing the clean branch (turn 3: "show the fix for the pickle problem") fell back to Qwen **with no retry line**. Groq hadn't rate-limited; it had rejected the request. The thread re-sent all of turn 1's raw tool output on every turn: about **8.2K tokens in one request, above Groq's 8K tokens/minute free limit**. No amount of waiting fixes that, and `with_fallbacks` switched models silently. The weaker model then contradicted the previous turn ("PyYAML is the easiest fix") and added a wrong claim (PyYAML "is often used for JSON parsing").
+
+| Fix | Effect |
+|---|---|
+| Tool results from **earlier turns** become ~400-char stubs; the answer that followed them (which states the findings) is kept in full | A 3-turn thread drops from ~8K to ~3K tokens; the agent can still re-run a tool for raw data (the duplicate guard is per turn) |
+| `LoggedFallback` replaces `with_fallbacks` | Prints `primary model groq:… failed, using fallback: <reason>` (redacted) |
+
+Lesson: a fallback that hides the primary's error turns a fixable bug (prompt too big) into a mysterious slowdown. Always record *why* you degraded.

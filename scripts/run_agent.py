@@ -72,7 +72,7 @@ def main() -> int:
     s = load_settings()
     # Surface the provider SDK's own retry messages (e.g. "Retrying request in 7s" on a 429),
     # which otherwise look like an unexplained freeze.
-    logging.basicConfig(format="  [sdk] %(message)s")
+    logging.basicConfig(format="  [log] %(message)s")  # SDK retries and fallback reasons
     for name in ("groq._base_client", "openai._base_client", "anthropic._base_client"):
         logging.getLogger(name).setLevel(logging.INFO)
     print(f"agent={args.agent}  provider={s.llm_provider}  model={s.llm_model}  "

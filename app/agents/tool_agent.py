@@ -130,21 +130,34 @@ def _shrink(msg: ToolMessage, limit: int, note: str) -> ToolMessage:
     return ToolMessage(content=cut, tool_call_id=msg.tool_call_id, name=msg.name, id=msg.id)
 
 
+PRIOR_TURN_TOOL_CHARS = 400  # tool results from earlier turns: their findings live in that turn's answer
+
+
 def compact_history(messages: list[BaseMessage], budget_chars: int = DEFAULT_CONTEXT_CHARS) -> list[BaseMessage]:
     """The view of history the model gets, within a total budget for tool results.
 
-    Newest results are kept whole first; only when the budget is spent are OLDER results
-    shrunk. A first version always shrank every older result to 700 chars: the agent then
-    could no longer see its own earlier findings and kept re-running the same scans (4x in
-    one live run), burning the token quota it was meant to protect.
+    * Earlier TURNS: tool results shrink to a stub. That turn already ended with an answer
+      that states the findings, and the duplicate guard is per turn, so the agent can re-run
+      a tool if it needs the raw data again. Without this, one thread re-sent every old
+      scan on every turn: ~8.2K tokens per request, above Groq's 8K tokens/minute, so the
+      request could never succeed and silently fell back to the CPU model.
+    * Current turn: newest results are kept whole first; only when the budget is spent do
+      OLDER results of this turn shrink. (Shrinking all of them always made the agent lose
+      its own findings and re-run scans, 4x in one live run.)
 
     The state keeps every message in full (audit, debugging, resuming); only the prompt shrinks.
     """
     out: list[BaseMessage] = list(messages)
+    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    turn_start = starts[-1] if starts else 0
     used = 0
     for i in range(len(messages) - 1, -1, -1):  # newest first
         m = messages[i]
         if not isinstance(m, ToolMessage):
+            continue
+        if i < turn_start:
+            out[i] = _shrink(m, PRIOR_TURN_TOOL_CHARS, "omitted: result from an earlier turn; its findings are "
+                             "in the answer that followed. Re-run the tool if you need the raw data")
             continue
         m = _shrink(m, MAX_ONE_RESULT_CHARS, "omitted: result too long for one prompt")
         size = len(_text(m))

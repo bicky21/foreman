@@ -14,6 +14,7 @@ lazily, so their packages are needed only if you actually select them:
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import Runnable
 
 from app.config import Settings, load_settings
+
+log = logging.getLogger("foreman.llm")
 
 SUPPORTED_PROVIDERS = ("ollama", "groq", "anthropic", "openai", "gemini")
 
@@ -78,12 +81,47 @@ def get_chat_model(settings: Settings | None = None, **overrides: Any) -> BaseCh
     raise LLMConfigError(f"Unknown provider {provider!r}. Choose one of: {', '.join(SUPPORTED_PROVIDERS)}")
 
 
+class LoggedFallback(Runnable[Any, Any]):
+    """Try the primary model; on ANY error, log WHY, then ask the fallback.
+
+    LangChain's `with_fallbacks` does the same switch but silently: in a live run the agent
+    fell back to a weak CPU model and nothing said why (it was a request larger than the
+    provider's per-minute token limit, which no amount of waiting fixes).
+    """
+
+    def __init__(self, primary: Runnable[Any, Any], fallback: Runnable[Any, Any], name: str = "primary") -> None:
+        self.primary = primary
+        self.fallbacks = [fallback]
+        self.primary_name = name
+        self.last_error: str | None = None
+
+    def _note(self, exc: Exception) -> None:
+        from app.security.redaction import redact_text
+
+        self.last_error = f"{type(exc).__name__}: {redact_text(str(exc))[:300]}"
+        log.warning("primary model %s failed, using fallback: %s", self.primary_name, self.last_error)
+
+    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # noqa: A002 - Runnable API name
+        try:
+            return self.primary.invoke(input, config, **kwargs)
+        except Exception as exc:
+            self._note(exc)
+            return self.fallbacks[0].invoke(input, config, **kwargs)
+
+    async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # noqa: A002
+        try:
+            return await self.primary.ainvoke(input, config, **kwargs)
+        except Exception as exc:
+            self._note(exc)
+            return await self.fallbacks[0].ainvoke(input, config, **kwargs)
+
+
 def get_agent_model(tools: list[Any], settings: Settings | None = None) -> Runnable[Any, Any]:
     """Primary model with tools bound, falling back to local Ollama if the primary fails.
 
     Free cloud tiers return 429 when you hit the per-minute cap, and networks fail.
-    `with_fallbacks` retries the SAME messages on the next model, so the agent
-    keeps working (slower, on your laptop) instead of crashing mid-task.
+    The fallback gets the SAME messages, so the agent keeps working (slower, on your
+    laptop) instead of crashing mid-task, and the reason is logged.
     """
     s = settings or load_settings()
     primary = get_chat_model(s).bind_tools(tools)
@@ -95,7 +133,7 @@ def get_agent_model(tools: list[Any], settings: Settings | None = None) -> Runna
         s, provider="ollama", model=s.llm_fallback_model,
         num_ctx=s.fallback_num_ctx, client_kwargs={"timeout": s.fallback_timeout_s},
     ).bind_tools(tools)
-    return primary.with_fallbacks([fallback])
+    return LoggedFallback(primary, fallback, name=f"{s.llm_provider}:{s.llm_model}")
 
 
 def _require_key(value: str, name: str) -> None:

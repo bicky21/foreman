@@ -168,6 +168,16 @@ def test_compaction_shrinks_oldest_first_when_over_budget() -> None:
     assert len(msgs[2].content) == 5000  # state itself untouched
 
 
+def test_tool_results_from_earlier_turns_are_stubbed() -> None:
+    """Live bug: a 3-turn thread re-sent turn 1's scans every turn (~8.2K tokens > Groq's 8K/min)."""
+    msgs = [HumanMessage("review it"), *_round("scan", 4353), AIMessage(content="Findings: A, B, C"),
+            HumanMessage("which is easiest?"), *_round("now", 2000)]
+    view = compact_history(msgs, budget_chars=12_000)
+    assert len(view[2].content) < 600 and "earlier turn" in view[2].content  # turn 1 result: stub
+    assert view[3].content == "Findings: A, B, C"  # the answer that carries the findings is kept
+    assert len(view[6].content) == 2000  # current turn: whole
+
+
 def test_one_huge_result_is_capped() -> None:
     view = compact_history([HumanMessage("q"), *_round("big", 50_000)], budget_chars=100_000)
     assert len(view[2].content) < 8_200
@@ -310,7 +320,7 @@ def test_groq_model_builds_and_falls_back_to_ollama() -> None:
     m = get_chat_model(s)
     assert type(m).__name__ == "ChatGroq" and m.model_name == "openai/gpt-oss-120b"
     agent_model = get_agent_model([], s)
-    assert type(agent_model).__name__ == "RunnableWithFallbacks"
+    assert type(agent_model).__name__ == "LoggedFallback"
     fb = agent_model.fallbacks[0].bound
     assert type(fb).__name__ == "ChatOllama"
     # Live bug: the fallback ran with num_ctx=4096 and silently lost the start of a long thread.
@@ -321,7 +331,24 @@ def test_groq_model_builds_and_falls_back_to_ollama() -> None:
 
 def test_no_fallback_when_not_configured() -> None:
     s = _settings(llm_provider="groq", groq_api_key="k", llm_fallback_model="")
-    assert type(get_agent_model([], s)).__name__ != "RunnableWithFallbacks"
+    assert type(get_agent_model([], s)).__name__ != "LoggedFallback"
+
+
+def test_fallback_logs_why_the_primary_failed(caplog) -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from app.services.llm import LoggedFallback
+
+    class TooBig(ScriptedModel):
+        def _generate(self, *a, **k):
+            raise ValueError(f"Request too large: TPM limit 8000, requested 8231, key gsk_{'A1b2C3d4' * 6}")
+
+    fb = LoggedFallback(TooBig(script=[]), FakeListChatModel(responses=["from fallback"]), name="groq:x")
+    with caplog.at_level("WARNING", logger="foreman.llm"):
+        out = fb.invoke("hi")
+    assert out.content == "from fallback"
+    assert "Request too large" in fb.last_error and "requested 8231" in caplog.text
+    assert "A1b2C3d4" not in caplog.text  # error text is redacted before logging
 
 
 # --- live (opt in) -----------------------------------------------------------
