@@ -176,3 +176,11 @@ flowchart LR
 - Summing raw BM25 and cosine scores instead of fusing ranks.
 - Re-embedding everything on every run.
 - Embedding secrets: the index only sees files the jail allows (`.env` and keys are excluded), but anything else in the workspace is stored as plain text in `data/index.db`.
+
+### First live run with nomic-embed-text
+
+- Index: 52 chunks from 9 files in 1.6 s (`backend=sqlite-vec`), 0 re-embedded on the next run.
+- Real matches landed at **d ≈ 0.38–0.44**, and every top-5 hit was found by both methods.
+- The research agent needed 202 s and 37K tokens, and hit its 8-step limit. One `search_docs` result with `top_k=20` was 12.5K chars, so each later step (~4–5K tokens) waited ~30 s on Groq's 8K tokens/minute. **Fix:** `top_k` ≤ 10, snippets 450 chars (use `read_file` on a citation for the full passage).
+- Its answer mixed up two tools (said `scan_secrets` never lists `.env`: that's `list_files`) because it only had the *docs* to go on. That kind of factual slip is what the Phase 6 reviewer is for.
+- `index_docs.py --calibrate` probes with unrelated queries to show where *noise* lands for your model and documents, and suggests a cutoff below it.

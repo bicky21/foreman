@@ -213,3 +213,12 @@ def test_live_nomic_embeddings_find_synonyms(ws, tmp_path) -> None:
     rt, _ = rt_for(ws, tmp_path, emb)
     d = search(rt, query="my computer feels laggy because RAM is full", mode="semantic", top_k=2)
     assert any(h["citation"].startswith("docs/perf.md") for h in d["hits"]), d
+
+
+def test_search_output_stays_small(ws, tmp_path) -> None:
+    """Live run: top_k=20 x 700-char snippets = 12.5K chars in one result; every later step hit the TPM limit."""
+    rt, _ = rt_for(ws, tmp_path, FakeEmbedder())
+    assert rt.execute("search_docs", {"query": "ram", "top_k": 20}, CTX).status.value == "invalid_input"
+    (ws.root / "docs" / "long.md").write_text("# Long\n\n" + "memory " * 2000)
+    d = search(rt, query="memory", top_k=10)
+    assert all(len(h["snippet"]) <= 460 for h in d["hits"])

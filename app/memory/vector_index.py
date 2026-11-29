@@ -165,12 +165,12 @@ class VectorIndex:
             return SyncReport(len(files), total, embedded, pending, self.backend)
 
     def _drop_file(self, path: str) -> None:
-        ids = [r[0] for r in self.conn.execute("SELECT id FROM chunks WHERE path=?", (path,))]
+        # Fixed SQL + parameters only: no SQL text is ever built from data.
+        ids = [(r[0],) for r in self.conn.execute("SELECT id FROM chunks WHERE path=?", (path,))]
         if ids:
-            marks = ",".join("?" * len(ids))
-            self.conn.execute(f"DELETE FROM vectors WHERE chunk_id IN ({marks})", ids)  # nosec B608 - only '?' placeholders
+            self.conn.executemany("DELETE FROM vectors WHERE chunk_id=?", ids)
             if self.backend == "sqlite-vec":
-                self.conn.execute(f"DELETE FROM vec_chunks WHERE rowid IN ({marks})", ids)  # nosec B608
+                self.conn.executemany("DELETE FROM vec_chunks WHERE rowid=?", ids)
             self.conn.execute("DELETE FROM chunks WHERE path=?", (path,))
         self.conn.execute("DELETE FROM files WHERE path=?", (path,))
 
@@ -180,8 +180,11 @@ class VectorIndex:
             return 0
         model = self.embedder.model
         keys = [hashlib.sha256(f"{model}\0{sha}".encode()).hexdigest() for _, _, sha in rows]
-        cached = dict(self.conn.execute(
-            f"SELECT key, vec FROM emb_cache WHERE key IN ({','.join('?' * len(keys))})", keys).fetchall())  # nosec B608
+        cached: dict[str, bytes] = {}
+        for key in keys:
+            row = self.conn.execute("SELECT vec FROM emb_cache WHERE key=?", (key,)).fetchone()
+            if row:
+                cached[key] = row[0]
         todo = [(i, row) for i, row in enumerate(rows) if keys[i] not in cached]
         if todo:
             for start in range(0, len(todo), 32):  # batches keep each Ollama request small

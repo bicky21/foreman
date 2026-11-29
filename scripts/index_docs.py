@@ -3,6 +3,7 @@
     ollama pull nomic-embed-text                       # once
     python scripts/index_docs.py                       # embed everything (incremental on re-runs)
     python scripts/index_docs.py --compare "laptop feels slow when RAM is full"
+    python scripts/index_docs.py --calibrate          # where does unrelated text land? suggests a cutoff
 
 The agent's search_docs tool also indexes incrementally, but only up to 256 chunks per
 call; building here first means the first agent search is fast and complete.
@@ -52,28 +53,69 @@ def compare(ws: Workspace, vi, query: str, max_distance: float) -> None:
         if r.data.get("note"):
             print(f"note ({mode}): {r.data['note']}")
     print(f"\nquery: {query!r}\n")
-    print(f"{'#':<3}{'KEYWORD (BM25)':<38}{'SEMANTIC (embeddings)':<38}HYBRID (RRF) [matched by]")
+    table: list[list[str]] = []
     for i in range(5):
         row = []
         for mode in ("keyword", "semantic", "hybrid"):
             hits = cols[mode]["hits"]
+            cell = "-"
             if i < len(hits):
                 cell = hits[i]["citation"]
                 if mode == "semantic" and hits[i].get("semantic_distance") is not None:
                     cell += f" d={hits[i]['semantic_distance']:.2f}"
                 if mode == "hybrid":
                     cell += " [" + "+".join(h[0] for h in hits[i]["matched_by"]) + "]"
-            else:
-                cell = "-"
             row.append(cell)
-        print(f"{i + 1:<3}{row[0]:<38}{row[1]:<38}{row[2]}")
+        table.append(row)
+    heads = ["KEYWORD (BM25)", "SEMANTIC (embeddings)", "HYBRID (RRF) [matched by]"]
+    widths = [max(len(heads[c]), *(len(r[c]) for r in table)) + 2 for c in range(3)]
+    print("#  " + "".join(h.ljust(w) for h, w in zip(heads, widths, strict=True)))
+    for i, row in enumerate(table, 1):
+        print(f"{i:<3}" + "".join(cell.ljust(w) for cell, w in zip(row, widths, strict=True)))
     print("\n[k] = keyword, [s] = semantic, [k+s] = found by both (ranked highest by RRF)")
     print(f"d = cosine distance; semantic hits with d > {max_distance} are dropped (FOREMAN_SEMANTIC_MAX_DISTANCE)")
+
+
+UNRELATED_PROBES = (
+    "recipe for a chocolate birthday cake",
+    "who won the football world cup final",
+    "how to grow tomatoes in a small garden",
+    "history of the roman empire",
+    "best beaches to visit in the summer",
+)
+
+
+def calibrate(vi, current: float) -> None:
+    """Where does NOISE land? Probe with queries unrelated to the workspace.
+
+    The nearest chunk to an unrelated query shows how close 'nothing relevant' looks with
+    this model on these documents. The cutoff should sit below that, and above the
+    distances of real matches (see --compare).
+    """
+    print("\nnearest chunk for queries that should match NOTHING in the workspace:")
+    nearest = []
+    for q in UNRELATED_PROBES:
+        hits = vi.search(q, 1)
+        if hits:
+            nearest.append(hits[0].distance)
+            print(f"  d={hits[0].distance:.3f}  {q!r} -> {hits[0].chunk.file}:{hits[0].chunk.start}")
+    if not nearest:
+        print("  index is empty")
+        return
+    floor = min(nearest)
+    suggestion = round(floor - 0.03, 2)
+    print(f"\nclosest noise: d={floor:.3f}.  current cutoff: {current}.")
+    if current >= floor:
+        print(f"  The cutoff lets noise through. Suggested: FOREMAN_SEMANTIC_MAX_DISTANCE={suggestion}")
+    else:
+        print(f"  The cutoff is below the noise (good). Margin: {floor - current:.2f}.")
+    print("  Check with --compare that your real matches still fall under the cutoff.")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--compare", metavar="QUERY", help="show keyword vs semantic vs hybrid results")
+    ap.add_argument("--calibrate", action="store_true", help="measure how close unrelated queries get")
     args = ap.parse_args()
     s = load_settings()
     vi = default_vector_index(s)
@@ -86,6 +128,8 @@ def main() -> int:
         build(ws, vi)
         if args.compare:
             compare(ws, vi, args.compare, s.semantic_max_distance)
+        if args.calibrate:
+            calibrate(vi, s.semantic_max_distance)
     except Exception as exc:
         print(f"\nFailed: {type(exc).__name__}: {exc}\nIs Ollama running, and is the model pulled?  "
               f"ollama pull {s.embed_model}")

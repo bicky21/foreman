@@ -175,7 +175,9 @@ class DocsSearcher:
 class SearchInput(ToolInput):
     query: str = Field(min_length=2, max_length=300, description="Keywords or a question.")
     path: str = Field(".", description="Folder in the workspace to search (default: everything).")
-    top_k: int = Field(5, ge=1, le=20)
+    # Capped at 10: in a live run top_k=20 returned 12.5K chars in ONE result, which on a
+    # free tier (8K tokens/minute) made every following step wait ~30 s for the rate limit.
+    top_k: int = Field(5, ge=1, le=10)
     mode: Literal["hybrid", "keyword", "semantic"] = Field(
         "hybrid", description="hybrid = keywords + meaning (best default); keyword = exact terms, names, "
         "error codes; semantic = meaning only, when the wording may differ.")
@@ -200,6 +202,7 @@ class SearchOutput(ToolOutput):
 
 VectorFactory = Callable[[], "VectorIndex | None"]
 CANDIDATES = 20  # how many hits each method contributes before fusion
+SNIPPET_CHARS = 450  # enough to judge relevance; read_file on the citation gives the full passage
 
 
 def make_search_docs(
@@ -261,7 +264,7 @@ def make_search_docs(
                 citation=key, heading=c.heading, score=round(score, 5),
                 matched_by=[name for name, ranking in lists.items() if any(k == key for k, _ in ranking)],
                 semantic_distance=distances.get(key),
-                snippet=c.text[:700] + (" ..." if len(c.text) > 700 else ""),
+                snippet=c.text[:SNIPPET_CHARS] + (" ..." if len(c.text) > SNIPPET_CHARS else ""),
             ))
         return SearchOutput(query=inp.query, mode_used="+".join(lists) or "none",
                             chunks_searched=len(bm25.chunks), hits=hits, note=note)
