@@ -69,6 +69,7 @@ class Advisory(ToolOutput):
 class VulnerablePackage(ToolOutput):
     name: str
     version: str
+    evidence: str | None  # "requirements.txt:3: pyyaml==5.3" (exact line), None for inline lists
     advisories: list[Advisory]
     # Lowest released fix that is outside EVERY advisory's affected range, computed from OSV
     # ranges, not guessed. None = no single version fixes all of them (see unfixed).
@@ -80,14 +81,17 @@ class ScanDepsOutput(ToolOutput):
     source: str
     packages_checked: int
     unpinned: list[str]  # can't be checked exactly: pin with == or use a lock file
+    unpinned_evidence: list[str]  # exact lines, e.g. "requirements.txt:4: langgraph>=1.2"
     vulnerable: list[VulnerablePackage]
     counts_by_severity: dict[str, int]
 
 
-def parse_requirements(text: str) -> tuple[list[Package], list[str]]:
+def parse_requirements(text: str) -> tuple[list[Package], list[str], dict[str, tuple[int, str]]]:
+    """(pinned packages, unpinned names, normalised name -> (line number, line text))."""
     pinned: list[Package] = []
     unpinned: list[str] = []
-    for raw in text.splitlines():
+    where: dict[str, tuple[int, str]] = {}
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.split(" #", 1)[0].strip()
         if not line or line.startswith(("#", "-", "git+", "http:", "https:", "file:")):
             continue  # options (-r, -e, --hash...) and URL installs are out of scope
@@ -95,11 +99,12 @@ def parse_requirements(text: str) -> tuple[list[Package], list[str]]:
         if not m:
             continue
         name, op, version = m.group(1), m.group(2), m.group(3)
+        where[normalize(name)] = (lineno, line)
         if op in ("==", "===") and version and "*" not in version:
             pinned.append(Package(name=name, version=version))
         else:
             unpinned.append(name)
-    return pinned, unpinned
+    return pinned, unpinned, where
 
 
 ClientFactory = Callable[[], httpx.Client]
@@ -274,10 +279,14 @@ def make_scan_dependencies(
             f = ws.resolve(inp.path)
             if not f.is_file() or f.stat().st_size > 1_000_000:
                 raise ToolFailure("bad_requirements_file", f"{inp.path!r} is not a readable requirements file.")
-            packages, unpinned = parse_requirements(f.read_text(encoding="utf-8", errors="replace"))
+            packages, unpinned, where = parse_requirements(f.read_text(encoding="utf-8", errors="replace"))
             source = ws.rel(f)
         else:
-            packages, unpinned, source = list(inp.packages or []), [], "inline"
+            packages, unpinned, source, where = list(inp.packages or []), [], "inline", {}
+
+        def evidence(name: str) -> str | None:
+            hit = where.get(normalize(name))
+            return f"{source}:{hit[0]}: {hit[1]}" if hit else None
 
         seen: dict[str, Package] = {}
         for p in packages:  # de-duplicate by normalised name, last pin wins
@@ -310,12 +319,14 @@ def make_scan_dependencies(
                         ranged.append((adv, *affected_intervals(raw, pkg.name)))
                     if advisories:
                         safe, unfixed = safe_upgrade(pkg.version, ranged)
-                        vulnerable.append(VulnerablePackage(name=pkg.name, version=pkg.version, advisories=advisories,
+                        vulnerable.append(VulnerablePackage(name=pkg.name, version=pkg.version,
+                                                            evidence=evidence(pkg.name), advisories=advisories,
                                                             safe_version=safe, unfixed=unfixed))
                         for a in advisories:
                             counts[a.severity] = counts.get(a.severity, 0) + 1
         return ScanDepsOutput(
             source=source, packages_checked=len(packages), unpinned=sorted(set(unpinned)),
+            unpinned_evidence=[e for n in sorted(set(unpinned)) if (e := evidence(n))],
             vulnerable=vulnerable, counts_by_severity=counts,
         )
 

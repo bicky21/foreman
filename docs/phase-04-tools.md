@@ -233,3 +233,18 @@ Second live run (trace from `run_agent.py`): every step ran on Groq, so no fallb
 | Trace labels | `(no model call)` for messages our code writes; `duplicate, reused` for guarded calls |
 
 Each fix has a test that was checked to **fail with the fix removed**. Lesson: an optimisation that hides information from the model changes its behaviour. Measure the effect on real runs, not just token counts.
+
+## 4.6 — Evidence comes from tools, not from the model's memory
+
+Third live run: 29 s (was 140 s), 13K tokens (was 29K), each tool called once, the tool-computed safe versions used. But comparing the report with the real file showed **made-up evidence**: the report quoted `subprocess.Popen(cmd, shell=True)` and `pickle.loads(user_input)`, while the file says `subprocess.run("ping -c 1 " + request["host"], shell=True)` and `pickle.loads(request["session"])`. The agent had line numbers from bandit, never called `read_file`, and wrote plausible code from memory.
+
+It also recommended `subprocess.run(["/bin/sh", "-c", cmd], shell=False)` as a fix for command injection. That is still command injection.
+
+| Fix | Where |
+|---|---|
+| Every `lint_python` finding carries the exact source line (`code`) | `app/tools/lint.py` |
+| Every vulnerable or unpinned package carries its exact requirements line (`evidence`) | `app/tools/deps_scan.py` |
+| Rule: quote code only from tool output | `BASE_RULES`, security prompt |
+| Rule: command-injection fixes use an argument list with no shell (`sh -c` is not a fix) | security prompt |
+
+Same principle as 4.4: **if the model needs a fact to write the answer, put the fact in the tool result.** Prompt rules lower the error rate; data in the tool output removes the reason to guess. Still missing: an automatic check that every quoted line really exists at the cited `file:line` (a *grounding check*), and a reviewer step that catches unsafe advice. Both are planned (Phase 6 reflection, Phase 10 hardening).

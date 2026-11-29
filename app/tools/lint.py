@@ -49,6 +49,22 @@ class LintFinding(ToolOutput):
     severity: Severity
     cwe: str | None = None
     help_url: str | None = None
+    # The real source line, read from the file. Give the model the evidence so it never
+    # has to reconstruct it: in a live run it invented plausible-looking code instead.
+    code: str | None = None
+
+
+def attach_code(findings: list[LintFinding], base: Path) -> None:
+    cache: dict[str, list[str]] = {}
+    for f in findings:
+        if f.file not in cache:
+            try:
+                cache[f.file] = (base / f.file).read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                cache[f.file] = []
+        lines = cache[f.file]
+        if 1 <= f.line <= len(lines):
+            f.code = lines[f.line - 1].strip()[:240]
 
 
 class LintOutput(ToolOutput):
@@ -122,6 +138,7 @@ def make_lint_python(ws: Workspace, runner: CommandRunner = subprocess_runner) -
                 findings += _ruff(runner, target, base)
             if "bandit" in inp.checks:
                 findings += _bandit(runner, target, base)
+            attach_code(findings, base)  # inside the with: the snippet file still exists
 
         findings.sort(key=lambda f: (_SEV_RANK[f.severity], f.file, f.line))
         counts: dict[str, int] = {}
@@ -137,7 +154,8 @@ def make_lint_python(ws: Workspace, runner: CommandRunner = subprocess_runner) -
         name="lint_python",
         description="Static analysis of Python code (never executes it): ruff for bugs and bad patterns, "
         "bandit for security issues (injection, unsafe deserialisation, weak crypto, hard-coded passwords). "
-        "Pass a workspace 'path' or inline 'code'. Returns findings with line, rule, severity and CWE.",
+        "Pass a workspace 'path' or inline 'code'. Returns findings with line, the exact source line ('code'), "
+        "rule, severity and CWE. Quote 'code' as evidence; never rewrite it from memory.",
         input_model=LintInput,
         output_model=LintOutput,
         func=lint_python,

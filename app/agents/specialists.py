@@ -46,7 +46,10 @@ SPECIALISTS: dict[str, Specialist] = {
         "(scan_secrets), vulnerable dependencies (scan_dependencies on requirements files), and insecure code "
         "(lint_python). Report each finding with severity, evidence (file:line, CVE/GHSA id, CWE) and the fix. "
         "Rank critical and high issues first. Never print a secret value; refer to it by file:line. "
-        "For dependency upgrades, recommend exactly the safe_version the tool computed, per package.",
+        "For dependency upgrades, recommend exactly the safe_version the tool computed, per package. "
+        "Evidence must be quoted from tool output (the 'code' and 'evidence' fields, or read_file): never "
+        "write code from memory. A fix for command injection must not use a shell at all: pass an argument "
+        "list with shell=False, never 'sh -c' or 'bash -c', and validate the input.",
         max_steps=10,
     ),
     "support": Specialist(

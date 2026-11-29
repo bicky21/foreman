@@ -52,7 +52,8 @@ Rules you must follow:
 3. If a tool returns approval_required, rejected or denied, do not retry the same call. Explain what you
    could not do and continue with what you can.
 4. If a tool returns an error_code, read it and adjust (e.g. list_files before guessing a path).
-5. Cite evidence as file:line (or the tool name for live data) for every finding.
+5. Cite evidence as file:line (or the tool name for live data) for every finding. When you quote code
+   or text, copy it exactly from a tool result. If you have not seen it in a tool result, do not quote it.
 6. Never repeat a tool call you already made with the same arguments: its result is already above.
 7. When you have enough information, stop calling tools and give the final answer: findings first,
    most important first, then concrete next steps. Be concise."""

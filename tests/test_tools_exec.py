@@ -142,6 +142,9 @@ def test_lint_inline_code_finds_bugs_and_security_issues(lint_rt) -> None:
     assert {("bandit", "B602"), ("bandit", "B301"), ("bandit", "B307")} <= rules  # shell=True, pickle, eval
     b602 = next(f for f in r.data["findings"] if f["rule"] == "B602")
     assert b602["severity"] == "high" and b602["cwe"] == "CWE-78" and b602["line"] == 7
+    # The real line is attached, so the model never has to reconstruct (and invent) the code.
+    assert b602["code"] == "subprocess.call(cmd, shell=True)"
+    assert next(f for f in r.data["findings"] if f["rule"] == "F401")["code"] == "import os"
     assert r.data["findings"][0]["severity"] == "high"  # sorted worst first
 
 
@@ -214,7 +217,8 @@ def deps_rt(ws, osv: FakeOsv, cache=None) -> ToolRuntime:
 
 
 def test_parse_requirements() -> None:
-    pinned, unpinned = parse_requirements(REQS)
+    pinned, unpinned, where = parse_requirements(REQS)
+    assert where["jinja2"] == (2, "Jinja2==2.4.1") and where["langgraph"][0] == 4
     assert [(p.name, p.version) for p in pinned] == [("Jinja2", "2.4.1"), ("requests", "2.31.0"), ("safe_pkg", "1.0.0")]
     assert unpinned == ["langgraph"]
 
@@ -228,6 +232,8 @@ def test_scan_dependencies_reports_advisory_with_fix(ws) -> None:
     assert d["packages_checked"] == 3 and d["unpinned"] == ["langgraph"]
     [vp] = d["vulnerable"]
     assert (vp["name"], vp["version"]) == ("Jinja2", "2.4.1")
+    assert vp["evidence"] == "requirements.txt:2: Jinja2==2.4.1"
+    assert d["unpinned_evidence"] == ["requirements.txt:4: langgraph>=1.2,<2"]
     adv = vp["advisories"][0]
     assert adv["aliases"] == ["CVE-2019-10906", "PYSEC-2019-217"] and adv["severity"] == "high" and adv["fixed_in"] == ["2.10.1"]
     assert d["counts_by_severity"] == {"high": 1}
