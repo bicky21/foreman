@@ -48,6 +48,11 @@ class Settings:
     llm_timeout_s: float = 120.0
     ollama_base_url: str = "http://localhost:11434"
     llm_fallback_model: str = ""  # Ollama model used when the cloud provider fails; empty = no fallback
+    # The fallback receives whole agent threads, far more than the 4K classifier default. Ollama
+    # silently DROPS the start of a prompt that exceeds num_ctx, so this must be large enough.
+    fallback_num_ctx: int = 16384
+    fallback_timeout_s: float = 300.0  # CPU inference on a long prompt is slow
+    llm_max_retries: int = 4  # cloud SDK retries (honours Retry-After) before using the fallback
 
     # Secrets (optional paid providers)
     anthropic_api_key: str = field(default="", repr=False)
@@ -92,6 +97,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_timeout_s=float(_env("FOREMAN_LLM_TIMEOUT_S", "120") or 120),
         ollama_base_url=_env("OLLAMA_BASE_URL", "http://localhost:11434"),
         llm_fallback_model=_env("FOREMAN_LLM_FALLBACK_MODEL"),
+        fallback_num_ctx=int(_env("FOREMAN_FALLBACK_NUM_CTX", "16384") or 16384),
+        fallback_timeout_s=float(_env("FOREMAN_FALLBACK_TIMEOUT_S", "300") or 300),
+        llm_max_retries=int(_env("FOREMAN_LLM_MAX_RETRIES", "4") or 4),
         anthropic_api_key=_env("ANTHROPIC_API_KEY"),
         openai_api_key=_env("OPENAI_API_KEY"),
         google_api_key=_env("GOOGLE_API_KEY"),

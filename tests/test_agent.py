@@ -310,7 +310,11 @@ def test_groq_model_builds_and_falls_back_to_ollama() -> None:
     assert type(m).__name__ == "ChatGroq" and m.model_name == "openai/gpt-oss-120b"
     agent_model = get_agent_model([], s)
     assert type(agent_model).__name__ == "RunnableWithFallbacks"
-    assert type(agent_model.fallbacks[0].bound).__name__ == "ChatOllama"
+    fb = agent_model.fallbacks[0].bound
+    assert type(fb).__name__ == "ChatOllama"
+    # Live bug: the fallback ran with num_ctx=4096 and silently lost the start of a long thread.
+    assert fb.num_ctx == s.fallback_num_ctx >= 16384
+    assert m.max_retries == s.llm_max_retries
     assert "test-key-not-real" not in repr(s)  # secret masked in repr
 
 

@@ -56,7 +56,7 @@ def get_chat_model(settings: Settings | None = None, **overrides: Any) -> BaseCh
         _require_key(s.groq_api_key, "GROQ_API_KEY")
         ChatGroq = _import("langchain_groq", "ChatGroq", "langchain-groq")
         params = {"model": model, "temperature": temperature, "api_key": s.groq_api_key,
-                  "timeout": s.llm_timeout_s, "max_retries": 2}
+                  "timeout": s.llm_timeout_s, "max_retries": s.llm_max_retries}
         params.update(overrides)
         return ChatGroq(**params)
 
@@ -89,7 +89,12 @@ def get_agent_model(tools: list[Any], settings: Settings | None = None) -> Runna
     primary = get_chat_model(s).bind_tools(tools)
     if s.llm_provider == "ollama" or not s.llm_fallback_model:
         return primary
-    fallback = get_chat_model(s, provider="ollama", model=s.llm_fallback_model).bind_tools(tools)
+    # A short rate limit (429 + Retry-After) is retried by the cloud SDK first (llm_max_retries):
+    # waiting 30 s for the strong model beats a weaker CPU model answering a long thread.
+    fallback = get_chat_model(
+        s, provider="ollama", model=s.llm_fallback_model,
+        num_ctx=s.fallback_num_ctx, client_kwargs={"timeout": s.fallback_timeout_s},
+    ).bind_tools(tools)
     return primary.with_fallbacks([fallback])
 
 

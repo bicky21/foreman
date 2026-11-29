@@ -93,3 +93,12 @@ python scripts/threads.py history review-1
 python scripts/run_agent.py security "Only check the dependencies" --thread review-1 --checkpoint <id from history>
 ```
 Press Ctrl+C during a run, then `--thread review-1 --resume`.
+
+## First live run of threads (and a fallback bug)
+
+Turn 2 of `review-1` proved memory works: **zero tool calls**; it answered from the saved findings. But:
+1. Turn 1 used ~24K tokens in 62 s, so turn 2 started inside Groq's per-minute window: `429, retry in 49 s`. The SDK had `max_retries=2`, gave up, and `with_fallbacks` switched to `qwen3.5:4b` on CPU.
+2. The fallback ran with `num_ctx=4096`, the Phase 3 default, which suits short classifier prompts. The thread prompt was much larger, so **Ollama silently dropped the beginning of the prompt** and the reply stopped at exactly 4,096 tokens, mid-sentence.
+3. The weaker model also made claims the stronger one hadn't: "upgrading jinja2 2.10 → 3.1.6 has no runtime behaviour change" (false: it's a major version with breaking changes) and an invented `langgraph==1.2.3`.
+
+Fixes: the fallback gets its own `FOREMAN_FALLBACK_NUM_CTX=16384` and a longer timeout; the cloud SDK retries up to `FOREMAN_LLM_MAX_RETRIES=4` times (honouring `Retry-After`) before falling back. **A fallback is for outages, not for a 30-second rate limit**: waiting briefly for the strong model usually beats getting an answer from a weak one. And a fallback model must be checked against the *real* prompts it will receive, not just "does it respond".
