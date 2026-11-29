@@ -11,7 +11,7 @@ A LangGraph-based multi-agent platform built in small, tested phases.
 | 3 | LLM integration (Ollama first) | ✅ done |
 | 4 | Tool calling: runtime, 9 tools, ReAct agents, Groq | ✅ done |
 | 5 | Memory: threads, resume, summaries, time travel, hybrid search, long-term memory | ✅ done |
-| 6 | Multi-agent orchestration | ⏳ |
+| 6 | Multi-agent: supervisor, parallel specialists (Send), subgraphs; reviewer next | 🚧 |
 | 7 | Human-in-the-loop approval | ⏳ |
 | 8 | FastAPI backend | ⏳ |
 | 9 | PostgreSQL and JWT auth | ⏳ |
