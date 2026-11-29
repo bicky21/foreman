@@ -53,6 +53,10 @@ class Settings:
     fallback_num_ctx: int = 16384
     fallback_timeout_s: float = 300.0  # CPU inference on a long prompt is slow
     llm_max_retries: int = 4  # cloud SDK retries (honours Retry-After) before using the fallback
+    embed_model: str = "nomic-embed-text"  # Ollama embedding model for semantic search; "" = keyword only
+    # Vector search always returns the k NEAREST chunks, even unrelated ones; drop hits farther than
+    # this cosine distance. Model-specific: tune with scripts/index_docs.py --compare.
+    semantic_max_distance: float = 0.6
 
     # Secrets (optional paid providers)
     anthropic_api_key: str = field(default="", repr=False)
@@ -100,6 +104,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         fallback_num_ctx=int(_env("FOREMAN_FALLBACK_NUM_CTX", "16384") or 16384),
         fallback_timeout_s=float(_env("FOREMAN_FALLBACK_TIMEOUT_S", "300") or 300),
         llm_max_retries=int(_env("FOREMAN_LLM_MAX_RETRIES", "4") or 4),
+        embed_model=_env("FOREMAN_EMBED_MODEL", "nomic-embed-text"),
+        semantic_max_distance=float(_env("FOREMAN_SEMANTIC_MAX_DISTANCE", "0.6") or 0.6),
         anthropic_api_key=_env("ANTHROPIC_API_KEY"),
         openai_api_key=_env("OPENAI_API_KEY"),
         google_api_key=_env("GOOGLE_API_KEY"),

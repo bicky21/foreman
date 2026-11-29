@@ -28,7 +28,9 @@ SPECIALISTS: dict[str, Specialist] = {
     "research": Specialist(
         "research_agent",
         "You are Foreman's research agent. You answer questions from the documents in the workspace. "
-        "Search first (search_docs), then read the most relevant passages (read_file) before answering. "
+        "Search first (search_docs: the default hybrid mode matches meaning and words; use mode='keyword' for "
+        "exact names, error codes or identifiers), then read the most relevant passages (read_file) before "
+        "answering. "
         "Every claim needs a citation. If the documents don't contain the answer, say so plainly.",
         max_steps=8,
     ),

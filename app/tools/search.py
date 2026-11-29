@@ -12,19 +12,25 @@ cite sources and a reader can check them.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
 import threading
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
 from app.tools.base import Risk, ToolFailure, ToolInput, ToolOutput, ToolSpec
 from app.tools.files import looks_binary
 from app.tools.workspace import SKIP_DIRS, Workspace, is_denied_name
+
+if TYPE_CHECKING:
+    from app.memory.vector_index import VectorIndex
 
 TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".adoc", ".py", ".toml", ".yaml", ".yml", ".json", ".ini", ".cfg",
             ".sh", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h", ".sql", ".log", ".csv", ".html"}
@@ -111,12 +117,13 @@ class Bm25Index:
 
 
 class DocsSearcher:
-    """Builds the index lazily and rebuilds only when files change (mtime + size signature)."""
+    """Chunks workspace files once per change (mtime + size) and builds BM25 indexes per folder."""
 
     def __init__(self, ws: Workspace) -> None:
         self.ws = ws
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[tuple, Bm25Index]] = {}
+        self._chunked: dict[str, tuple[tuple[int, int], str, list[Chunk]]] = {}  # rel -> (sig, sha, chunks)
 
     def _files(self, base: Path) -> list[Path]:
         found: list[Path] = []
@@ -130,20 +137,36 @@ class DocsSearcher:
                         return found
         return found
 
+    def chunked(self, base: Path) -> dict[str, tuple[str, list[Chunk]]]:
+        """rel path -> (content sha256, chunks) for every indexable file under base."""
+        out: dict[str, tuple[str, list[Chunk]]] = {}
+        for f in self._files(base):
+            st = f.stat()
+            if st.st_size > MAX_FILE_BYTES:
+                continue
+            rel, sig = self.ws.rel(f), (st.st_mtime_ns, st.st_size)
+            hit = self._chunked.get(rel)
+            if hit and hit[0] == sig:
+                out[rel] = (hit[1], hit[2])
+                continue
+            if looks_binary(f):
+                continue
+            data = f.read_bytes()
+            sha = hashlib.sha256(data).hexdigest()
+            chunks = chunk_file(rel, data.decode("utf-8", errors="replace"))
+            self._chunked[rel] = (sig, sha, chunks)
+            out[rel] = (sha, chunks)
+        return out
+
     def index_for(self, base: Path) -> Bm25Index:
-        files = self._files(base)
-        sig = tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files)
+        files = self.chunked(base)
+        sig = tuple((rel, sha) for rel, (sha, _) in sorted(files.items()))
         key = str(base)
         with self._lock:
             hit = self._cache.get(key)
             if hit and hit[0] == sig:
                 return hit[1]
-        chunks: list[Chunk] = []
-        for f in files:
-            if f.stat().st_size > MAX_FILE_BYTES or looks_binary(f):
-                continue
-            chunks += chunk_file(self.ws.rel(f), f.read_text(encoding="utf-8", errors="replace"))
-        index = Bm25Index(chunks)
+        index = Bm25Index([c for _, chunks in files.values() for c in chunks])
         with self._lock:
             self._cache[key] = (sig, index)
         return index
@@ -153,43 +176,122 @@ class SearchInput(ToolInput):
     query: str = Field(min_length=2, max_length=300, description="Keywords or a question.")
     path: str = Field(".", description="Folder in the workspace to search (default: everything).")
     top_k: int = Field(5, ge=1, le=20)
+    mode: Literal["hybrid", "keyword", "semantic"] = Field(
+        "hybrid", description="hybrid = keywords + meaning (best default); keyword = exact terms, names, "
+        "error codes; semantic = meaning only, when the wording may differ.")
 
 
 class SearchHit(ToolOutput):
     citation: str  # "docs/setup.md:12-30"
     heading: str | None
     score: float
+    matched_by: list[str]  # ["keyword"], ["semantic"] or both
+    semantic_distance: float | None = None  # cosine distance when found semantically (lower = closer)
     snippet: str
 
 
 class SearchOutput(ToolOutput):
     query: str
+    mode_used: str
     chunks_searched: int
     hits: list[SearchHit]
+    note: str | None = None  # e.g. "semantic search unavailable", "index still building"
 
 
-def make_search_docs(ws: Workspace) -> ToolSpec[SearchInput, SearchOutput]:
+VectorFactory = Callable[[], "VectorIndex | None"]
+CANDIDATES = 20  # how many hits each method contributes before fusion
+
+
+def make_search_docs(
+    ws: Workspace, vector_factory: VectorFactory | None = None, max_distance: float = 0.6,
+) -> ToolSpec[SearchInput, SearchOutput]:
     searcher = DocsSearcher(ws)
+    holder: dict[str, VectorIndex | None] = {}
+    init_lock = threading.Lock()
+
+    def vector_index() -> VectorIndex | None:
+        with init_lock:
+            if "v" not in holder:
+                holder["v"] = vector_factory() if vector_factory else None
+            return holder["v"]
 
     def search_docs(inp: SearchInput) -> SearchOutput:
         base = ws.resolve(inp.path)
         if not base.is_dir():
             raise ToolFailure("not_a_directory", f"{inp.path!r} is not a folder.")
-        index = searcher.index_for(base)
-        hits = [
-            SearchHit(citation=f"{c.file}:{c.start}-{c.end}", heading=c.heading, score=score,
-                      snippet=c.text[:700] + (" ..." if len(c.text) > 700 else ""))
-            for score, c in index.search(inp.query, inp.top_k)
-        ]
-        return SearchOutput(query=inp.query, chunks_searched=len(index.chunks), hits=hits)
+        prefix = "" if base == ws.root else ws.rel(base) + "/"
+        bm25 = searcher.index_for(base)
+        by_key: dict[str, Chunk] = {}
+        lists: dict[str, list[tuple[str, int]]] = {}
+        note: str | None = None
+        distances: dict[str, float] = {}
+
+        if inp.mode in ("hybrid", "keyword"):
+            ranked = bm25.search(inp.query, CANDIDATES)
+            lists["keyword"] = [(_key(c), r) for r, (_, c) in enumerate(ranked, 1)]
+            by_key.update({_key(c): c for _, c in ranked})
+
+        if inp.mode in ("hybrid", "semantic"):
+            vi = vector_index()
+            if vi is None:
+                note = "semantic search is not configured (FOREMAN_EMBED_MODEL empty): keyword results only"
+            else:
+                try:
+                    report = vi.sync(searcher.chunked(ws.root))
+                    vhits = [h for h in vi.search(inp.query, CANDIDATES, prefix) if h.distance <= max_distance]
+                    distances.update({_key(h.chunk): h.distance for h in vhits})
+                    lists["semantic"] = [(_key(h.chunk), r) for r, h in enumerate(vhits, 1)]
+                    by_key.update({_key(h.chunk): h.chunk for h in vhits})
+                    if report.pending:
+                        note = (f"semantic index still building: {report.pending} of {report.chunks_total} chunks "
+                                "not embedded yet; results may be incomplete (run scripts/index_docs.py)")
+                except Exception as exc:  # Ollama down, model not pulled...: degrade, don't fail
+                    note = f"semantic search unavailable ({type(exc).__name__}): keyword results only"
+            if "semantic" not in lists and inp.mode == "semantic":  # asked for meaning, got nothing: use words
+                ranked = bm25.search(inp.query, CANDIDATES)
+                lists["keyword"] = [(_key(c), r) for r, (_, c) in enumerate(ranked, 1)]
+                by_key.update({_key(c): c for _, c in ranked})
+
+        fused = reciprocal_rank_fusion(*lists.values())
+        top = sorted(fused.items(), key=lambda kv: -kv[1])[: inp.top_k]
+        hits = []
+        for key, score in top:
+            c = by_key[key]
+            hits.append(SearchHit(
+                citation=key, heading=c.heading, score=round(score, 5),
+                matched_by=[name for name, ranking in lists.items() if any(k == key for k, _ in ranking)],
+                semantic_distance=distances.get(key),
+                snippet=c.text[:700] + (" ..." if len(c.text) > 700 else ""),
+            ))
+        return SearchOutput(query=inp.query, mode_used="+".join(lists) or "none",
+                            chunks_searched=len(bm25.chunks), hits=hits, note=note)
 
     return ToolSpec(
         name="search_docs",
-        description="Search workspace documents and code by keywords (BM25 ranking). Returns the best "
-        "matching passages with citations like 'docs/setup.md:12-30'. Use read_file on a citation for more.",
+        description="Search workspace documents and code. Default 'hybrid' combines keyword ranking (BM25: exact "
+        "terms, names, error codes) with semantic search (embeddings: same meaning, different words), fused by rank. "
+        "Returns passages with citations like 'docs/setup.md:12-30'; use read_file on a citation for more.",
         input_model=SearchInput,
         output_model=SearchOutput,
         func=search_docs,
         risk=Risk.READ_ONLY,
-        timeout_s=30,
+        timeout_s=90,  # the first semantic index build embeds up to 256 chunks per call
     )
+
+
+def reciprocal_rank_fusion(*rankings: list[tuple[str, int]], k: int = 60) -> dict[str, float]:
+    """RRF: score(doc) = sum over rankings of 1 / (k + rank).
+
+    Fusing by RANK, not raw score, is the trick: BM25 scores (0..30) and cosine distances
+    (0..2) aren't comparable, but "3rd best in both lists" is. k=60 (from the original
+    paper) stops one list's top hit from dominating. Used by Elasticsearch, OpenSearch, Vespa.
+    """
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for key, rank in ranking:
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+    return scores
+
+
+def _key(c: Chunk) -> str:
+    return f"{c.file}:{c.start}-{c.end}"

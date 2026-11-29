@@ -3,7 +3,8 @@
 | Push | Contents | Status |
 |---|---|---|
 | 5.1–5.4 | SQLite checkpointer, threads, resume after crash, summarisation, time travel | ✅ |
-| 5.5–5.6 | Hybrid vector + BM25 search (Ollama embeddings, sqlite-vec), long-term memory store | ⏳ |
+| 5.5 | Hybrid vector + BM25 search (Ollama embeddings, sqlite-vec, RRF) | ✅ |
+| 5.6 | Long-term memory store with provenance | ⏳ |
 
 ## Why persistence exists
 
@@ -122,3 +123,56 @@ Continuing the clean branch (turn 3: "show the fix for the pickle problem") fell
 | `LoggedFallback` replaces `with_fallbacks` | Prints `primary model groq:… failed, using fallback: <reason>` (redacted) |
 
 Lesson: a fallback that hides the primary's error turns a fixable bug (prompt too big) into a mysterious slowdown. Always record *why* you degraded.
+
+## 5.5 — Hybrid search: keywords + meaning
+
+BM25 (Phase 4) matches **words**: "RAM usage" never finds a passage that only says "memory consumption". An **embedding model** maps text to a point in a 768-dimensional space where texts with similar *meaning* land close together. We compare points by **cosine distance** (0 = same direction, ~1 = unrelated).
+
+```mermaid
+flowchart LR
+    Q[query] --> B[BM25<br/>top 20 by words]
+    Q --> E[embed query<br/>nomic-embed-text] --> V[sqlite-vec KNN<br/>top 20 by meaning] --> F{distance ≤ 0.6?}
+    B --> R[Reciprocal Rank Fusion<br/>score = Σ 1/(60 + rank)]
+    F -->|keep| R
+    R --> H[top k hits<br/>matched_by: keyword / semantic / both]
+```
+
+| File | Role |
+|---|---|
+| `app/memory/vector_index.py` | `OllamaEmbedder` (with nomic's `search_document:` / `search_query:` prefixes), `VectorIndex` (sqlite-vec or pure-Python) |
+| `app/tools/search.py` | `search_docs` modes `hybrid` (default) / `keyword` / `semantic`, RRF, degradation |
+| `scripts/index_docs.py` | Build the whole index; `--compare "query"` shows the three modes side by side |
+| `tests/conftest.py` | Every test gets its own data dir and no real embedder, so tests can't touch your `data/` |
+| `tests/test_vector_search.py` | 12 tests with a concept-based fake embedder + 1 live nomic test |
+
+### Why each design decision
+
+| Decision | Reason |
+|---|---|
+| **Fuse by rank (RRF), not by score** | BM25 scores (0–30) and cosine distances (0–2) aren't comparable; "3rd in both lists" is. A chunk found by **both** methods wins. Elasticsearch, OpenSearch and Vespa use the same formula |
+| **Distance cutoff** (`FOREMAN_SEMANTIC_MAX_DISTANCE=0.6`) | KNN *always* returns k neighbours. Without a cutoff, "boil pasta" was the 3rd semantic hit for a RAM question. BM25 has a natural cutoff (no shared word, score 0); vectors don't. The right value is **model-specific**: tune it with `--compare` |
+| **Incremental index** (content sha256 per file) | Re-embed only changed files; drop deleted ones |
+| **Embedding cache** keyed by `sha256(model + text)` | Renamed/moved files cost nothing; a different model can never reuse another model's vectors |
+| **Model stamp in the DB** | Switching models rebuilds the index. Vectors from two models live in different spaces, and mixing them gives silent garbage |
+| **256 chunks per tool call** | A big first build can't blow the tool timeout; the result says "index still building" |
+| **Deterministic tie-break** `(distance, chunk_id)` | Equal distances came back in different orders from the two backends (a test caught it). Search results must be reproducible |
+| **sqlite-vec, with a pure-Python fallback** | Some Python builds can't load SQLite extensions; the fallback gives identical rankings (tested), just slower beyond a few thousand chunks |
+| **Graceful degradation** | Ollama down → keyword results + a `note`, never a failed search |
+| **Hermetic tests** | With Ollama running on your laptop, tests would otherwise have embedded temp files into your real `data/index.db` |
+
+### When to use which mode
+
+| Query | Best mode | Why |
+|---|---|---|
+| `ERR_CONNECTION_REFUSED`, `scan_secrets`, `CVE-2019-10906` | keyword | Exact identifiers: embeddings blur them |
+| "why is my laptop sluggish" | semantic | Different words, same meaning |
+| Most questions | hybrid | Gets both, and agreement ranks highest |
+
+### Common mistakes
+
+- Using no task prefixes with nomic models (quietly worse retrieval).
+- Mixing vectors from two models in one index.
+- No distance cutoff: confident-looking irrelevant results.
+- Summing raw BM25 and cosine scores instead of fusing ranks.
+- Re-embedding everything on every run.
+- Embedding secrets: the index only sees files the jail allows (`.env` and keys are excluded), but anything else in the workspace is stored as plain text in `data/index.db`.
