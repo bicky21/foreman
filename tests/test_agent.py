@@ -16,7 +16,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.agents.specialists import SPECIALISTS, build_specialist
-from app.agents.tool_agent import OLD_TOOL_CHARS, build_tool_agent, compact_history, final_answer
+from app.agents.tool_agent import (
+    FINAL_ANSWER_PROMPT,
+    OLD_TOOL_CHARS,
+    build_tool_agent,
+    compact_history,
+    final_answer,
+)
 from app.config import Settings, load_settings
 from app.observability.audit import MemoryAuditLog
 from app.security.policy import DEFAULT_POLICY
@@ -107,7 +113,8 @@ def test_step_limit_stops_a_looping_model_and_keeps_history_valid(rt) -> None:
     model = ScriptedModel(script=loop)
     out = build_tool_agent(model, rt, ToolContext("research_agent"), "x", max_steps=3).invoke(
         {"messages": [HumanMessage("loop")]})
-    assert out["steps"] == 3 and len(model.seen) == 3
+    assert out["steps"] == 3 and len(model.seen) == 4  # 3 steps + 1 tool-free final-answer call
+    assert model.seen[-1][-1].content == FINAL_ANSWER_PROMPT
     ids_called = {c["id"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls}
     ids_answered = {m.tool_call_id for m in out["messages"] if isinstance(m, ToolMessage)}
     assert ids_called == ids_answered  # every tool call has a result: valid for any provider
@@ -140,17 +147,71 @@ def test_approval_required_is_reported_not_executed(rt) -> None:
     assert 'status="approval_required"' in tm.content
 
 
-def test_compact_history_shrinks_only_old_tool_results() -> None:
-    big = "x" * 20_000
-    msgs = [
-        HumanMessage("q"),
-        AIMessage(content="", tool_calls=[call("t", {}, "1")]), ToolMessage(big, tool_call_id="1"),
-        AIMessage(content="", tool_calls=[call("t", {}, "2")]), ToolMessage(big, tool_call_id="2"),
-    ]
-    view = compact_history(msgs)
-    assert len(view[2].content) < OLD_TOOL_CHARS + 200  # old round: shrunk hard
-    assert 6_000 <= len(view[4].content) < 6_200  # latest round: kept large
-    assert len(msgs[2].content) == 20_000  # state itself is untouched
+def _round(cid: str, size: int) -> list:
+    return [AIMessage(content="", tool_calls=[call("t", {"n": cid}, cid)]), ToolMessage("x" * size, tool_call_id=cid)]
+
+
+def test_compaction_keeps_everything_that_fits_the_budget() -> None:
+    """Replay of the live bug: a 4,105-char scan must stay fully visible after later tool calls."""
+    msgs = [HumanMessage("q"), *_round("deps", 4105), *_round("read", 767), *_round("lint", 1948)]
+    view = compact_history(msgs, budget_chars=12_000)
+    assert [len(m.content) for m in view if isinstance(m, ToolMessage)] == [4105, 767, 1948]
+
+
+def test_compaction_shrinks_oldest_first_when_over_budget() -> None:
+    msgs = [HumanMessage("q"), *_round("a", 5000), *_round("b", 5000), *_round("c", 5000)]
+    view = compact_history(msgs, budget_chars=12_000)
+    sizes = [len(m.content) for m in view if isinstance(m, ToolMessage)]
+    assert sizes[1:] == [5000, 5000] and sizes[0] < OLD_TOOL_CHARS + 200  # only the oldest shrank
+    assert "do not call the tool again" in view[2].content
+    assert len(msgs[2].content) == 5000  # state itself untouched
+
+
+def test_one_huge_result_is_capped() -> None:
+    view = compact_history([HumanMessage("q"), *_round("big", 50_000)], budget_chars=100_000)
+    assert len(view[2].content) < 8_200
+
+
+def test_duplicate_call_is_not_run_again(rt) -> None:
+    """The live run called scan_dependencies 4x with the same args; repeats must reuse the result."""
+    same = {"query": "audit"}
+    model = ScriptedModel(script=[
+        AIMessage(content="", tool_calls=[call("search_docs", same, "c1")]),
+        AIMessage(content="", tool_calls=[call("search_docs", same, "c2"), call("list_files", {}, "c3")]),
+        AIMessage(content="done"),
+    ])
+    out = build_tool_agent(model, rt, ToolContext("research_agent"), "x").invoke({"messages": [HumanMessage("q")]})
+    assert [e["tool"] for e in rt.audit.events].count("search_docs") == 1  # executed once
+    tms = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+    assert [m.tool_call_id for m in tms] == ["c1", "c2", "c3"]  # order preserved, every call answered
+    assert tms[1].content.startswith("[duplicate call") and 'status="ok"' in tms[1].content
+    assert 'status="ok"' in tms[2].content and not tms[2].content.startswith("[duplicate")
+
+
+def test_duplicate_of_a_rejected_call_does_not_ask_the_human_again(rt) -> None:
+    asked = []
+    ctx = ToolContext("coding_agent", approver=lambda r: asked.append(r.call_id) or False)
+    code = {"code": "print(1)"}
+    model = ScriptedModel(script=[
+        AIMessage(content="", tool_calls=[call("run_python", code, "a")]),
+        AIMessage(content="", tool_calls=[call("run_python", code, "b")]),
+        AIMessage(content="ok, not running it"),
+    ])
+    build_tool_agent(model, rt, ctx, "x").invoke({"messages": [HumanMessage("q")]})
+    assert len(asked) == 1
+
+
+def test_step_limit_produces_a_real_answer(rt) -> None:
+    model = ScriptedModel(script=[
+        AIMessage(content="", tool_calls=[call("list_files", {}, "1")]),
+        AIMessage(content="", tool_calls=[call("search_docs", {"query": "audit"}, "2")]),
+        AIMessage(content="Summary: found the audit docs; did not check X."),  # the tool-free final call
+    ])
+    out = build_tool_agent(model, rt, ToolContext("research_agent"), "x", max_steps=2).invoke(
+        {"messages": [HumanMessage("q")]})
+    assert final_answer(out) == "Summary: found the audit docs; did not check X."
+    pending = [m for m in out["messages"] if isinstance(m, ToolMessage) and m.tool_call_id == "2"]
+    assert pending and "step limit" in pending[0].content  # pending call closed, not executed
 
 
 def test_specialists_get_their_policy_tools(rt) -> None:

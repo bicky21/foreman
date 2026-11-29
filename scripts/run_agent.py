@@ -101,14 +101,19 @@ def _stream(graph, state: dict, primary_model: str) -> None:
                     tok = (m.usage_metadata or {}).get("total_tokens", 0)
                     state["tokens"] = state.get("tokens", 0) + tok
                     meta = m.response_metadata or {}
-                    served_by = meta.get("model_name") or meta.get("model") or "?"
-                    flag = "" if primary_model in served_by else "  <-- FALLBACK"
-                    print(f"  [{node}] model={served_by} {took:.1f}s {tok} tokens{flag}")
+                    served_by = meta.get("model_name") or meta.get("model")
+                    if served_by is None:  # written by our code (e.g. step-limit note), not by a model
+                        print(f"  [{node}] (no model call)")
+                    else:
+                        flag = "" if primary_model in served_by else "  <-- FALLBACK"
+                        print(f"  [{node}] model={served_by} {took:.1f}s {tok} tokens{flag}")
                     for c in m.tool_calls:
                         print(f"  [{node}] -> {c['name']}({json.dumps(redact_obj(c['args']))[:160]})")
                 elif isinstance(m, ToolMessage):
-                    st = _STATUS.search(str(m.content))
-                    print(f"  [{node}] <- {m.name}: {st.group(1) if st else '?'} ({len(str(m.content))} chars, {took:.1f}s)")
+                    text = str(m.content)
+                    st = _STATUS.search(text)
+                    label = "duplicate, reused" if text.startswith("[duplicate call") else (st.group(1) if st else "not run")
+                    print(f"  [{node}] <- {m.name}: {label} ({len(text)} chars, {took:.1f}s)")
 
 
 if __name__ == "__main__":

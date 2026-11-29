@@ -218,3 +218,18 @@ The first real run (all four agents, `openai/gpt-oss-120b`) worked end to end. R
 | Coding agent printed the exploit output twice, in different orders | The model restated tool output instead of quoting it | Not fixed yet: Phase 10 adds an output-grounding check |
 
 **The principle: don't ask the model for what code can compute.** Version-range arithmetic, counts and dates are deterministic. Put them in the tool's output, and let the model explain and prioritise. The safe-version logic handles backports: if advisory A is fixed in 1.2.5 **and** 2.0.3, and advisory B only in 2.0.1, then 2.0.1 is *not* safe, because it's still inside A's 2.x range. The answer is 2.0.3. An advisory with no fix at all is reported in `unfixed` and doesn't block the upgrade that fixes the rest.
+
+## 4.5 — The context budget caused the loop it was meant to prevent
+
+Second live run (trace from `run_agent.py`): every step ran on Groq, so no fallback. The waits were Groq's rate limiter (`Retrying request ... in 14/17/27/33 seconds`). But the security agent called `scan_dependencies` **4 times** and `lint_python` twice with identical arguments, hit its 10-step limit and gave no answer.
+
+**Root cause:** `compact_history` (4.3) shrank *every* older tool result to 700 chars and ended with "call the tool again if needed". After the next tool call, the agent could see only 700 of the 4,105 chars of its dependency report, so it ran the scan again, as told. Each repeat added tokens and triggered more 429s: a feedback loop.
+
+| Fix | How |
+|---|---|
+| Budget, not blanket shrinking | Total budget for tool results per prompt (`FOREMAN_AGENT_CONTEXT_CHARS`, default 12,000 ≈ 3K tokens). Newest results are kept whole; only when the budget is exceeded do the **oldest** shrink, with a note saying *don't* call the tool again |
+| Duplicate-call guard | An exact repeat (same tool, same arguments) returns the earlier result and doesn't run. Errors and timeouts may be transient, so those do re-run. A repeated *rejected* `run_python` doesn't ask you twice |
+| Graceful step limit | Out of steps → pending calls are closed, then **one tool-free call** turns the partial results into an answer |
+| Trace labels | `(no model call)` for messages our code writes; `duplicate, reused` for guarded calls |
+
+Each fix has a test that was checked to **fail with the fix removed**. Lesson: an optimisation that hides information from the model changes its behaviour. Measure the effect on real runs, not just token counts.
