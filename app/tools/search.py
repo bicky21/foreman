@@ -206,7 +206,7 @@ SNIPPET_CHARS = 450  # enough to judge relevance; read_file on the citation give
 
 
 def make_search_docs(
-    ws: Workspace, vector_factory: VectorFactory | None = None, max_distance: float = 0.6,
+    ws: Workspace, vector_factory: VectorFactory | None = None, max_distance: float = 0.46,
 ) -> ToolSpec[SearchInput, SearchOutput]:
     searcher = DocsSearcher(ws)
     holder: dict[str, VectorIndex | None] = {}

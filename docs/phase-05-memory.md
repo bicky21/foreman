@@ -184,3 +184,20 @@ flowchart LR
 - The research agent needed 202 s and 37K tokens, and hit its 8-step limit. One `search_docs` result with `top_k=20` was 12.5K chars, so each later step (~4–5K tokens) waited ~30 s on Groq's 8K tokens/minute. **Fix:** `top_k` ≤ 10, snippets 450 chars (use `read_file` on a citation for the full passage).
 - Its answer mixed up two tools (said `scan_secrets` never lists `.env`: that's `list_files`) because it only had the *docs* to go on. That kind of factual slip is what the Phase 6 reviewer is for.
 - `index_docs.py --calibrate` probes with unrelated queries to show where *noise* lands for your model and documents, and suggests a cutoff below it.
+
+### Calibrating the cutoff on real data
+
+`index_docs.py --calibrate` on this laptop (nomic-embed-text, 52 chunks):
+
+| | Cosine distance |
+|---|---|
+| Real matches ("laptop slow when RAM is full") | 0.40 – 0.44 |
+| Unrelated probes (cake, football, gardening, Rome, beaches) | 0.475 – 0.52 |
+
+The original 0.6 cutoff let **every** noise probe through. New default: **0.46**, between the two ranges.
+
+Two lessons:
+1. **Embedding distances are compressed.** With many models all vectors point roughly the same way (anisotropy), so "related" and "unrelated" are only a few hundredths apart. An absolute cutoff is fragile and must be re-calibrated when the model or the corpus changes.
+2. **Hubness.** All five noise probes landed on the same few short, generic chunks: short text sits near the "centre" and is a nearest neighbour of almost anything.
+
+That is why hybrid ranking matters: a chunk found by **both** BM25 and the vector search is far more trustworthy than a semantic-only hit near the cutoff. Production systems add a **reranker** (a cross-encoder that reads query + passage together) for the final ordering; that's a candidate for a later phase.
