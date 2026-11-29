@@ -82,7 +82,7 @@ def main() -> int:
         try:
             for ns, update in app.stream({"messages": [HumanMessage(args.task)]}, config,
                                          stream_mode="updates", subgraphs=True):
-                for node, delta in update.items():
+                for delta in update.values():
                     if not isinstance(delta, dict):
                         continue
                     who = owners.get(ns, "foreman")
